@@ -48,11 +48,11 @@ const electronBuilder = path.join(
   process.platform === 'win32' ? 'electron-builder.cmd' : 'electron-builder'
 )
 const args = ['--publish', 'never', '--linux', ...process.argv.slice(2)]
-args.unshift('--config.productName=sparkle')
+args.unshift('--config.productName=prismclash')
 let tempConfigDir: string | undefined
 
 if (systemCoreOnlyBuild) {
-  tempConfigDir = mkdtempSync(path.join(os.tmpdir(), 'sparkle-electron-builder-'))
+  tempConfigDir = mkdtempSync(path.join(os.tmpdir(), 'prismclash-electron-builder-'))
   const configPath = path.join(tempConfigDir, 'config.json')
   writeFileSync(configPath, JSON.stringify(createSystemPackageConfig()))
   args.unshift('--config', configPath)

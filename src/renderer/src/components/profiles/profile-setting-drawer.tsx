@@ -206,7 +206,9 @@ const ProfileSettingDrawer: React.FC<Props> = (props) => {
                         try {
                           const url = await getGistUrl()
                           if (url !== '') {
-                            const fileName = gistEncrypted ? 'sparkle.yaml.age' : 'sparkle.yaml'
+                            const fileName = gistEncrypted
+                              ? 'prismclash.yaml.age'
+                              : 'prismclash.yaml'
                             await navigator.clipboard.writeText(`${url}/raw/${fileName}`)
                             notify('已复制 Gist URL', { variant: 'success' })
                           }

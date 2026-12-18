@@ -32,7 +32,7 @@ export function ensureWindowsElevatedStartup(
       if (!existsSync(path.join(taskDir(), 'sparkle-run.exe'))) {
         throw new Error('sparkle-run.exe not found')
       }
-      execSync('%SystemRoot%\\System32\\schtasks.exe /run /tn sparkle-run')
+      execSync('%SystemRoot%\\System32\\schtasks.exe /run /tn prismclash-run')
     } catch (error) {
       let createErrorStr = `${createError}`
       let errorStr = `${error}`

@@ -1,5 +1,5 @@
-appId: sparkle.app
-productName: Sparkle
+appId: prismclash.app
+productName: PrismClash
 directories:
   buildResources: build
 files:
@@ -19,10 +19,11 @@ extraResources:
   - from: './extra/'
     to: ''
 protocols:
-  name: 'Sparkle URI Scheme'
+  name: 'PrismClash URI Scheme'
   schemes:
     - 'clash'
     - 'mihomo'
+    - 'prismclash'
     - 'sparkle'
 win:
   target:
@@ -57,8 +58,8 @@ pkg:
 linux:
   desktop:
     entry:
-      Name: Sparkle
-      MimeType: 'x-scheme-handler/clash;x-scheme-handler/mihomo;x-scheme-handler/sparkle'
+      Name: PrismClash
+      MimeType: 'x-scheme-handler/clash;x-scheme-handler/mihomo;x-scheme-handler/prismclash;x-scheme-handler/sparkle'
   target:
     - deb
     - rpm
@@ -104,7 +105,7 @@ pacman:
     - --before-install=build/linux/preinst
     - --pacman-compression
     - zstd
-    - build/linux/sparkle.sh=/usr/bin/sparkle
+    - build/linux/prismclash.sh=/usr/bin/prismclash
   depends:
     - alsa-lib
     - gtk3

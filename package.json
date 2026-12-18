@@ -1,7 +1,8 @@
 {
-  "name": "sparkle",
+  "name": "prismclash",
+  "productName": "PrismClash",
   "version": "1.26.11",
-  "description": "Sparkle",
+  "description": "PrismClash",
   "main": "./out/main/index.js",
   "author": {
     "name": "xishang0128",

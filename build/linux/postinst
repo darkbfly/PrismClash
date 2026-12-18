@@ -1,25 +1,25 @@
 #!/bin/bash
 
-if [ ! -f '/usr/bin/sparkle' ] || [ -L '/usr/bin/sparkle' ]; then
+if [ ! -f '/usr/bin/prismclash' ] || [ -L '/usr/bin/prismclash' ]; then
     if type update-alternatives 2>/dev/null >&1; then
         # Remove previous link if it doesn't use update-alternatives
-        if [ -L '/usr/bin/sparkle' -a -e '/usr/bin/sparkle' -a "`readlink '/usr/bin/sparkle'`" != '/etc/alternatives/sparkle' ]; then
-            rm -f '/usr/bin/sparkle'
+        if [ -L '/usr/bin/prismclash' -a -e '/usr/bin/prismclash' -a "`readlink '/usr/bin/prismclash'`" != '/etc/alternatives/prismclash' ]; then
+            rm -f '/usr/bin/prismclash'
         fi
-        update-alternatives --install '/usr/bin/sparkle' 'sparkle' '/opt/sparkle/sparkle' 100 || ln -sf '/opt/sparkle/sparkle' '/usr/bin/sparkle'
+        update-alternatives --install '/usr/bin/prismclash' 'prismclash' '/opt/prismclash/prismclash' 100 || ln -sf '/opt/prismclash/prismclash' '/usr/bin/prismclash'
     else
-        ln -sf '/opt/sparkle/sparkle' '/usr/bin/sparkle'
+        ln -sf '/opt/prismclash/prismclash' '/usr/bin/prismclash'
     fi
 fi
 
-sed -i 's/Name=sparkle/Name=Sparkle/' '/usr/share/applications/sparkle.desktop'
+sed -i 's/Name=prismclash/Name=PrismClash/' '/usr/share/applications/prismclash.desktop'
 
-chmod 4755 '/opt/sparkle/chrome-sandbox' || true
-chmod +sx /opt/sparkle/resources/sidecar/mihomo
-chmod +sx /opt/sparkle/resources/sidecar/mihomo-alpha
+chmod 4755 '/opt/prismclash/chrome-sandbox' || true
+chmod +sx /opt/prismclash/resources/sidecar/mihomo
+chmod +sx /opt/prismclash/resources/sidecar/mihomo-alpha
 
-if [ -d '/opt/sparkle/resources/files/sub-store-frontend' ]; then
-    chmod -R go-w '/opt/sparkle/resources/files/sub-store-frontend' 2>/dev/null || true
+if [ -d '/opt/prismclash/resources/files/sub-store-frontend' ]; then
+    chmod -R go-w '/opt/prismclash/resources/files/sub-store-frontend' 2>/dev/null || true
 fi
 
 restore_sparkle_service_if_was_running() {

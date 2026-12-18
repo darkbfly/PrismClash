@@ -253,7 +253,7 @@ const App: React.FC = () => {
       <Suspense fallback={null}>
         {showQuitConfirm && (
           <ConfirmModal
-            title="确定要退出 Sparkle 吗？"
+            title="确定要退出 PrismClash 吗？"
             description={
               <div>
                 <p></p>
@@ -363,7 +363,7 @@ const App: React.FC = () => {
                 className="sider-item-label text-lg font-bold"
                 aria-hidden={!siderExpandedOnHover}
               >
-                Sparkle
+                PrismClash
               </span>
             </div>
             <Suspense fallback={<div className="min-h-0 flex-1" />}>
@@ -405,7 +405,7 @@ const App: React.FC = () => {
                 className={`flex justify-between p-2 ${!useWindowFrame && platform === 'darwin' ? 'ml-16.5' : ''}`}
               >
                 <div className="flex ml-1">
-                  <h3 className="text-lg font-bold leading-8">Sparkle</h3>
+                  <h3 className="text-lg font-bold leading-8">PrismClash</h3>
                 </div>
                 {latest && latest.version && (
                   <Suspense fallback={null}>

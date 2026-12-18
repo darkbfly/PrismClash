@@ -82,16 +82,16 @@ export function themesDir(): string {
 
 export function mihomoIpcPath(): string {
   if (process.platform === 'win32') {
-    return '\\\\.\\pipe\\Sparkle\\mihomo'
+    return '\\\\.\\pipe\\PrismClash\\mihomo'
   }
   const { core = 'mihomo' } = getAppConfigSync()
   if (core === 'system') {
-    return '/tmp/sparkle-mihomo-external.sock'
+    return '/tmp/prismclash-mihomo-external.sock'
   }
   if (!checkCorePermissionPathSync(mihomoCorePath(core))) {
-    return '/tmp/sparkle-mihomo-api-noperm.sock'
+    return '/tmp/prismclash-mihomo-api-noperm.sock'
   }
-  return '/tmp/sparkle-mihomo-api.sock'
+  return '/tmp/prismclash-mihomo-api.sock'
 }
 
 export function serviceIpcPath(): string {
@@ -491,7 +491,7 @@ async function findWithRpm(): Promise<string[]> {
 
   // Query a private copy when RPM could create journals or locks in the live database.
   const dirBefore = await stat(dbPath, { bigint: true })
-  const scratch = await mkdtemp(path.join(tmpdir(), 'sparkle-rpm-'))
+  const scratch = await mkdtemp(path.join(tmpdir(), 'prismclash-rpm-'))
   try {
     for (const file of files.keys()) {
       await copyFile(path.join(dbPath, file), path.join(scratch, file))

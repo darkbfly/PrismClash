@@ -9,9 +9,9 @@ interface GistInfo {
   html_url: string
 }
 
-const GIST_DESCRIPTION = 'Auto Synced Sparkle Runtime Config'
-const GIST_FILE_NAME = 'sparkle.yaml'
-const GIST_ENCRYPTED_FILE_NAME = 'sparkle.yaml.age'
+const GIST_DESCRIPTION = 'Auto Synced PrismClash Runtime Config'
+const GIST_FILE_NAME = 'prismclash.yaml'
+const GIST_ENCRYPTED_FILE_NAME = 'prismclash.yaml.age'
 
 function getGistFileName(encrypted: boolean): string {
   return encrypted ? GIST_ENCRYPTED_FILE_NAME : GIST_FILE_NAME

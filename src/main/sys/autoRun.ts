@@ -6,7 +6,7 @@ import { existsSync } from 'fs'
 import { promisify } from 'util'
 import path from 'path'
 
-const appName = 'sparkle'
+const appName = 'prismclash'
 
 function escapeXml(value: string): string {
   return value
@@ -107,13 +107,13 @@ export async function enableAutoRun(): Promise<void> {
   if (process.platform === 'linux') {
     let desktop = `
 [Desktop Entry]
-Name=sparkle
+Name=PrismClash
 Exec=${exePath()} %U
 Terminal=false
 Type=Application
-Icon=sparkle
-StartupWMClass=sparkle
-Comment=Sparkle
+Icon=prismclash
+StartupWMClass=prismclash
+Comment=PrismClash
 Categories=Utility;
 `
 
