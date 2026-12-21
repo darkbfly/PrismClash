@@ -303,12 +303,6 @@ const resolveEnableLoopback = () =>
     file: 'enableLoopback.exe',
     downloadURL: `https://github.com/Kuingsmile/uwp-tool/releases/download/latest/enableLoopback.exe`
   })
-const resolveRunner = () =>
-  resolveResource({
-    file: 'prismclash-run.exe',
-    downloadURL: `https://github.com/xishang0128/sparkle-run/releases/download/${arch}/sparkle-run.exe`
-  })
-
 const resolveMonitor = async () => {
   const tempDir = path.join(TEMP_DIR, 'TrafficMonitor')
   const tempZip = path.join(tempDir, `${arch}.zip`)
@@ -434,12 +428,6 @@ const tasks: Task[] = [
   {
     name: 'enableLoopback',
     func: resolveEnableLoopback,
-    retry: 5,
-    winOnly: true
-  },
-  {
-    name: 'runner',
-    func: resolveRunner,
     retry: 5,
     winOnly: true
   },

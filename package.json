@@ -24,7 +24,8 @@
     "postinstall": "pnpm run ensure:electron && electron-builder install-app-deps",
     "build:service": "node scripts/build-service.ts",
     "build:divert": "node scripts/build-divert.ts",
-    "build:win": "pnpm run build:service && pnpm run build:divert && electron-vite build && electron-builder --publish never --win",
+    "build:run": "node scripts/build-run.ts",
+    "build:win": "pnpm run build:service && pnpm run build:divert && pnpm run build:run && electron-vite build && electron-builder --publish never --win",
     "build:mac": "electron-vite build && electron-builder --publish never --mac",
     "build:linux": "electron-vite build && node scripts/package-linux.ts"
   },

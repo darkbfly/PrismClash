@@ -7,6 +7,7 @@
   ```powershell
   pnpm run build:service; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   pnpm run build:divert; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  pnpm run build:run; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   pnpm exec electron-vite build; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   pnpm exec electron-builder --publish never --win --dir
   ```

@@ -105,6 +105,7 @@ if ($running) {
 if (-not $SkipNative) {
     Run-Step "编译 prismclash-service.exe" { pnpm run build:service }
     Run-Step "编译 prismclash-divert.exe"  { pnpm run build:divert }
+    Run-Step "编译 prismclash-run.exe"     { pnpm run build:run }
 }
 
 $electronBuilderArgs = @('--publish', 'never', '--win')
@@ -134,6 +135,7 @@ Write-Host "`n==> 编译完成！耗时 $([math]::Round($stopwatch.Elapsed.Total
 $outputs = @(
     'dist\win-unpacked\PrismClash.exe',
     'dist\win-unpacked\resources\files\prismclash-divert.exe',
+    'dist\win-unpacked\resources\files\prismclash-run.exe',
     'dist\win-unpacked\resources\files\prismclash-service.exe'
 )
 foreach ($rel in $outputs) {

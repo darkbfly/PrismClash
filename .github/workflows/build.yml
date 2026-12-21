@@ -160,6 +160,7 @@ jobs:
           if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
             pnpm run build:service --${{ matrix.arch }}
             pnpm run build:divert --${{ matrix.arch }}
+            pnpm run build:run --${{ matrix.arch }}
             pnpm exec electron-vite build
             pnpm exec electron-builder --publish never --win ${{ matrix.format }} --${{ matrix.arch }}
           elif [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
