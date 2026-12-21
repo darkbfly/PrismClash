@@ -72,6 +72,139 @@ export async function scanExeInFolder(
   }
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function globPathToRegExp(pattern: string): RegExp {
+  let pat = pattern.replaceAll('\\', '/').toLowerCase()
+  if (pat.endsWith('/')) {
+    pat += '**'
+  }
+  let source = '^'
+  for (let i = 0; i < pat.length; i++) {
+    if (pat[i] === '*') {
+      if (pat[i + 1] === '*') {
+        if (pat[i + 2] === '/') {
+          source += '(?:.*/)?'
+          i += 2
+        } else {
+          source += '.*'
+          i++
+        }
+      } else {
+        source += '[^/]*'
+      }
+    } else if (pat[i] === '?') {
+      source += '[^/]'
+    } else {
+      source += escapeRegExp(pat[i])
+    }
+  }
+  source += '$'
+  return new RegExp(source)
+}
+
+function resolveWildcardBaseDir(normalizedPattern: string): string {
+  const parts = normalizedPattern.replaceAll('\\', '/').split('/')
+  const staticParts: string[] = []
+  for (const part of parts) {
+    if (part.includes('*') || part.includes('?')) break
+    staticParts.push(part)
+  }
+  if (staticParts.length === 0) return ''
+  let base = staticParts.join('/')
+  if (/^[a-zA-Z]:$/.test(base)) {
+    base += '/'
+  }
+  return path.normalize(base)
+}
+
+export async function previewWildcardExe(rawPattern: string): Promise<{
+  normalizedPattern: string
+  baseDir: string
+  matches: string[]
+  truncated: boolean
+  error?: string
+}> {
+  const trimmed = rawPattern.trim().replace(/^["']|["']$/g, '')
+  if (!trimmed) {
+    return { normalizedPattern: '', baseDir: '', matches: [], truncated: false }
+  }
+
+  const isDirPrefix = trimmed.endsWith('\\') || trimmed.endsWith('/')
+  const normalizedPattern = isDirPrefix ? `${trimmed}**` : trimmed
+  const baseDir = resolveWildcardBaseDir(normalizedPattern)
+
+  if (!baseDir) {
+    return {
+      normalizedPattern,
+      baseDir: '',
+      matches: [],
+      truncated: false,
+      error: '请填写包含盘符或目录前缀的路径通配符'
+    }
+  }
+
+  const matcher = globPathToRegExp(normalizedPattern)
+  const matches: string[] = []
+  const maxMatches = 200
+  const maxDepth = 10
+  const maxVisitedDirs = 3000
+  let visitedDirs = 0
+  let truncated = false
+
+  const walk = async (currentDir: string, depth: number): Promise<void> => {
+    if (depth > maxDepth || matches.length >= maxMatches || visitedDirs >= maxVisitedDirs) {
+      if (matches.length >= maxMatches || visitedDirs >= maxVisitedDirs) {
+        truncated = true
+      }
+      return
+    }
+    visitedDirs++
+    let entries
+    try {
+      entries = await readdir(currentDir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (matches.length >= maxMatches) {
+        truncated = true
+        break
+      }
+      const fullPath = path.join(currentDir, entry.name)
+      if (entry.isDirectory()) {
+        await walk(fullPath, depth + 1)
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.exe')) {
+        if (matcher.test(fullPath.replaceAll('\\', '/').toLowerCase())) {
+          matches.push(fullPath)
+        }
+      }
+    }
+  }
+
+  try {
+    await walk(baseDir, 0)
+  } catch {
+    return {
+      normalizedPattern,
+      baseDir,
+      matches: [],
+      truncated: false,
+      error: `无法访问目录：${baseDir}`
+    }
+  }
+
+  matches.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+  return {
+    normalizedPattern: trimmed,
+    baseDir,
+    matches,
+    truncated
+  }
+}
+
 export async function readTextFile(filePath: string): Promise<string> {
   return await readFile(filePath, 'utf8')
 }

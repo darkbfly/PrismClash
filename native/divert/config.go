@@ -24,12 +24,16 @@ type DivertConfig struct {
 	Rules                []ProcessRule `json:"rules"`
 }
 
-// RuleTrafficStat 记录单条分流规则的累计流量与实时速率（字节/秒）。
+// RuleTrafficStat 记录单条分流规则的累计流量、实时速率（字节/秒）、活跃连接数与近期命中信息。
 type RuleTrafficStat struct {
-	UploadBytes   uint64 `json:"uploadBytes"`
-	DownloadBytes uint64 `json:"downloadBytes"`
-	UploadSpeed   uint64 `json:"uploadSpeed"`
-	DownloadSpeed uint64 `json:"downloadSpeed"`
+	UploadBytes       uint64   `json:"uploadBytes"`
+	DownloadBytes     uint64   `json:"downloadBytes"`
+	UploadSpeed       uint64   `json:"uploadSpeed"`
+	DownloadSpeed     uint64   `json:"downloadSpeed"`
+	ActiveTCPConns    int      `json:"activeTcpConns"`
+	ActiveUDPSessions int      `json:"activeUdpSessions"`
+	ActivePIDs        int      `json:"activePids"`
+	RecentTargets     []string `json:"recentTargets,omitempty"`
 }
 
 // StatusReport 返回 WinDivert Sidecar 的当前运行状态。

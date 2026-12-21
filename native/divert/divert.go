@@ -33,12 +33,14 @@ type Manager struct {
 
 func NewManager() *Manager {
 	traffic := NewRuleTrafficTracker()
+	tcpRelay := NewTCPRelay(traffic.Add)
+	tcpRelay.SetTargetRecorder(traffic.RecordTarget)
 	return &Manager{
 		excludedPID: make(map[uint32]struct{}),
 		excludedPrt: make(map[uint16]struct{}),
 		tracker:     NewProcTracker(),
 		traffic:     traffic,
-		tcpRelay:    NewTCPRelay(traffic.Add),
+		tcpRelay:    tcpRelay,
 		udpRelay:    NewUDPRelay(traffic.Add),
 		selfPID:     uint32(os.Getpid()),
 	}
@@ -157,6 +159,18 @@ func (m *Manager) Status() StatusReport {
 	m.mu.RUnlock()
 
 	p4, p6 := m.tcpRelay.Ports()
+	ruleStats := m.traffic.Snapshot()
+	for ruleID, count := range m.tcpRelay.RuleConnCounts() {
+		st := ruleStats[ruleID]
+		st.ActiveTCPConns = count
+		ruleStats[ruleID] = st
+	}
+	for ruleID, count := range m.udpRelay.RuleSessionCounts() {
+		st := ruleStats[ruleID]
+		st.ActiveUDPSessions = count
+		ruleStats[ruleID] = st
+	}
+
 	return StatusReport{
 		Running:           running,
 		DriverLoaded:      driverLoaded,
@@ -165,7 +179,7 @@ func (m *Manager) Status() StatusReport {
 		TCPRelayPort6:     p6,
 		MatchedPackets:    m.matchedPkts.Load(),
 		ActiveUDPSessions: m.udpRelay.SessionCount(),
-		RuleStats:         m.traffic.Snapshot(),
+		RuleStats:         ruleStats,
 		Error:             errStr,
 	}
 }
@@ -268,6 +282,7 @@ func (m *Manager) packetLoop(dll *WinDivertDLL, h windows.Handle, relay4, relay6
 		}
 
 		m.matchedPkts.Add(1)
+		m.traffic.RecordPID(rule.ID, pid)
 
 		switch strings.ToLower(rule.Action) {
 		case "reject":

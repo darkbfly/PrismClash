@@ -811,4 +811,14 @@ export async function scanExeInFolder(
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('scanExeInFolder', dirPath))
 }
 
+export async function previewWildcardExe(pattern: string): Promise<{
+  normalizedPattern: string
+  baseDir: string
+  matches: string[]
+  truncated: boolean
+  error?: string
+}> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('previewWildcardExe', pattern))
+}
+
 window.alert = alert

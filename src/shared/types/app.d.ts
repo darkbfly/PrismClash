@@ -271,6 +271,11 @@ interface ProcessDivertRule {
   targetPort?: number
   targetHosts?: string
   targetPorts?: string
+  showSpeedChart?: boolean
+  showTotalTraffic?: boolean
+  showConnCount?: boolean
+  showActivePids?: boolean
+  showRecentTargets?: boolean
 }
 
 interface ProcessDivertConfig {
@@ -284,6 +289,10 @@ interface ProcessDivertRuleStat {
   downloadBytes: number
   uploadSpeed: number
   downloadSpeed: number
+  activeTcpConns?: number
+  activeUdpSessions?: number
+  activePids?: number
+  recentTargets?: string[]
 }
 
 interface ProcessDivertStatus {

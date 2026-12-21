@@ -4,6 +4,7 @@ import { FaPlus } from 'react-icons/fa6'
 import {
   LuArrowDown,
   LuArrowUp,
+  LuAsterisk,
   LuFolderOpen,
   LuGitFork,
   LuPencil,
@@ -11,8 +12,10 @@ import {
 } from 'react-icons/lu'
 import useSWR from 'swr'
 import BasePage from '@renderer/components/base/base-page'
+import ConfirmModal from '@renderer/components/base/base-confirm'
 import SettingCard from '@renderer/components/base/base-setting-card'
 import SettingItem from '@renderer/components/base/base-setting-item'
+import TrafficChart from '@renderer/components/sider/traffic-chart'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import { useProfileConfig } from '@renderer/hooks/use-profile-config'
@@ -20,11 +23,18 @@ import { calcTraffic } from '@renderer/utils/calc'
 import {
   getFilePath,
   getProcessDivertStatus,
+  previewWildcardExe,
   saveProcessDivertConfig,
   scanExeInFolder,
   setProcessDivertEnabled
 } from '@renderer/utils/ipc'
 import { notify } from '@renderer/utils/notification'
+
+const SPEED_HISTORY_LEN = 20
+const EMPTY_SPEED_HISTORY: Array<{ traffic: number; index: number }> = Array.from(
+  { length: SPEED_HISTORY_LEN },
+  (_, i) => ({ traffic: 0, index: i })
+)
 
 function splitPatternList(pattern: string): string[] {
   const tokens: string[] = []
@@ -134,6 +144,74 @@ const ProcessDivert: React.FC = () => {
   const [scanning, setScanning] = useState(false)
   const [isCreating, setIsCreating] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<ProcessDivertRule | null>(null)
+  const [speedHistoryMap, setSpeedHistoryMap] = useState<
+    Record<string, Array<{ traffic: number; index: number }>>
+  >({})
+  const [wildcardOpen, setWildcardOpen] = useState(false)
+  const [wildcardInput, setWildcardInput] = useState('')
+  const [wildcardScanning, setWildcardScanning] = useState(false)
+  const [wildcardResult, setWildcardResult] = useState<{
+    normalizedPattern: string
+    baseDir: string
+    matches: string[]
+    truncated: boolean
+    error?: string
+  } | null>(null)
+
+  const handlePreviewWildcard = async (pattern: string): Promise<void> => {
+    const trimmed = pattern.trim()
+    if (!trimmed) {
+      setWildcardResult(null)
+      return
+    }
+    setWildcardScanning(true)
+    try {
+      const res = await previewWildcardExe(trimmed)
+      setWildcardResult(res)
+    } catch (e) {
+      setWildcardResult({
+        normalizedPattern: trimmed,
+        baseDir: '',
+        matches: [],
+        truncated: false,
+        error: e instanceof Error ? e.message : String(e)
+      })
+    } finally {
+      setWildcardScanning(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!wildcardOpen) return
+    const trimmed = wildcardInput.trim()
+    if (!trimmed) {
+      setWildcardResult(null)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      void handlePreviewWildcard(trimmed)
+    }, 350)
+    return (): void => {
+      window.clearTimeout(timer)
+    }
+  }, [wildcardOpen, wildcardInput])
+
+  const handleConfirmWildcard = (): void => {
+    if (!editingRule) return
+    const pat = wildcardInput.trim().replace(/^["']|["']$/g, '')
+    if (!pat) return
+    const { merged } = mergeUniquePatterns(splitPatternList(editingRule.pattern), [pat])
+    setEditingRule({
+      ...editingRule,
+      matchType: 'path',
+      pattern: joinPatternList(merged)
+    })
+    setWildcardOpen(false)
+    setWildcardInput('')
+    setWildcardResult(null)
+    notify(`已加入通配符规则：${pat}`, { variant: 'success' })
+  }
 
   useEffect(() => {
     const handler = (): void => {
@@ -145,6 +223,21 @@ const ProcessDivert: React.FC = () => {
       window.electron.ipcRenderer.removeListener('processDivertStatusUpdated', handler)
     }
   }, [mutateStatus, mutateAppConfig])
+
+  useEffect(() => {
+    const ruleStats = status?.ruleStats
+    if (!ruleStats) return
+    const now = Date.now()
+    setSpeedHistoryMap((prev) => {
+      const next: Record<string, Array<{ traffic: number; index: number }>> = { ...prev }
+      for (const [ruleId, stat] of Object.entries(ruleStats)) {
+        const sample = (stat.uploadSpeed ?? 0) + (stat.downloadSpeed ?? 0)
+        const base = prev[ruleId] ?? EMPTY_SPEED_HISTORY
+        next[ruleId] = [...base.slice(1), { traffic: sample, index: now }]
+      }
+      return next
+    })
+  }, [status])
 
   const portOptions = [
     {
@@ -216,6 +309,27 @@ const ProcessDivert: React.FC = () => {
       await persistConfig({ ...divertConfig, rules: nextRules })
       setEditingRule(null)
       setPatternInput('')
+    } catch (e) {
+      notify(e, { variant: 'danger' })
+    }
+  }
+
+  const handleToggleRuleDisplay = async (
+    id: string,
+    patch: Partial<
+      Pick<
+        ProcessDivertRule,
+        | 'showSpeedChart'
+        | 'showTotalTraffic'
+        | 'showConnCount'
+        | 'showActivePids'
+        | 'showRecentTargets'
+      >
+    >
+  ): Promise<void> => {
+    const nextRules = divertConfig.rules.map((r) => (r.id === id ? { ...r, ...patch } : r))
+    try {
+      await persistConfig({ ...divertConfig, rules: nextRules })
     } catch (e) {
       notify(e, { variant: 'danger' })
     }
@@ -439,148 +553,315 @@ const ProcessDivert: React.FC = () => {
               </Card.Content>
             </Card>
           ) : (
-            divertConfig.rules.map((rule, index) => (
-              <Card key={rule.id} className="border border-divider">
-                <Card.Content className="p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex items-center gap-2 flex-wrap">
-                      <span className="font-bold text-base truncate">
-                        {rule.name || rule.pattern}
-                      </span>
-                      <Chip size="sm" variant="soft">
-                        <Chip.Label>{rule.matchType === 'path' ? '路径' : '进程名'}</Chip.Label>
-                      </Chip>
-                      {rule.includeChildren && (
-                        <Chip size="sm" variant="tertiary">
-                          <Chip.Label>含子进程</Chip.Label>
-                        </Chip>
-                      )}
-                      <Chip size="sm" variant="tertiary">
-                        <Chip.Label>{(rule.protocol || 'all').toUpperCase()}</Chip.Label>
-                      </Chip>
-                      <Chip
-                        size="sm"
-                        color={
-                          rule.action === 'reject'
-                            ? 'danger'
-                            : rule.action === 'direct'
-                              ? 'success'
-                              : 'accent'
-                        }
-                        variant="soft"
-                      >
-                        <Chip.Label>
-                          {rule.action === 'proxy'
-                            ? formatTargetPort(rule.targetPort)
-                            : actionLabelMap[rule.action]}
-                        </Chip.Label>
-                      </Chip>
-                      {rule.action === 'proxy' && (() => {
-                        const stat = status?.ruleStats?.[rule.id]
-                        const up = stat?.uploadSpeed ?? 0
-                        const down = stat?.downloadSpeed ?? 0
-                        const active = up > 0 || down > 0
-                        return (
-                          <span
-                            className={`inline-flex items-center gap-2 rounded-md px-2 py-0.5 text-sm tabular-nums ${
-                              active ? 'bg-default-100 text-foreground' : 'text-default-400'
-                            }`}
-                          >
-                            <span>↑ {calcTraffic(up)}/s</span>
-                            <span>↓ {calcTraffic(down)}/s</span>
-                          </span>
-                        )
-                      })()}
-                    </div>
-                    <Switch
-                      size="sm"
-                      aria-label={`启用规则 ${rule.name || rule.pattern}`}
-                      isSelected={rule.enabled}
-                      isDisabled={saving}
-                      onChange={(v) => void handleToggleRule(rule.id, v)}
-                    >
-                      <Switch.Content>
-                        <Switch.Control>
-                          <Switch.Thumb />
-                        </Switch.Control>
-                      </Switch.Content>
-                    </Switch>
-                  </div>
+            divertConfig.rules.map((rule, index) => {
+              const isProxy = rule.action === 'proxy'
+              const stat = status?.ruleStats?.[rule.id]
+              const up = stat?.uploadSpeed ?? 0
+              const down = stat?.downloadSpeed ?? 0
+              const totalUp = stat?.uploadBytes ?? 0
+              const totalDown = stat?.downloadBytes ?? 0
+              const tcpCount = stat?.activeTcpConns ?? 0
+              const udpCount = stat?.activeUdpSessions ?? 0
+              const activePids = stat?.activePids ?? 0
+              const recentTargets = stat?.recentTargets ?? []
+              const showSpeedChart = rule.showSpeedChart === true
+              const showTotalTraffic = rule.showTotalTraffic !== false
+              const showConnCount = rule.showConnCount !== false
+              const showActivePids = rule.showActivePids !== false
+              const showRecentTargets = rule.showRecentTargets === true
+              const speedActive = up > 0 || down > 0
+              const totalActive = totalUp > 0 || totalDown > 0
+              const connActive = tcpCount > 0 || udpCount > 0
+              const pidActive = activePids > 0
+              const chartData = speedHistoryMap[rule.id] ?? EMPTY_SPEED_HISTORY
 
-                  <div className="flex items-center justify-between gap-2 text-sm text-default-500">
-                    <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
-                      {(() => {
-                        const list = splitPatternList(rule.pattern)
-                        const preview = list.slice(0, 3)
-                        return (
+              return (
+                <Card key={rule.id} className="relative overflow-hidden border border-divider">
+                  {isProxy && showSpeedChart && (
+                    <div className="pointer-events-none absolute inset-0 opacity-20">
+                      <TrafficChart data={chartData} isActive={false} />
+                    </div>
+                  )}
+                  <Card.Content className="relative z-10 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-base truncate">
+                          {rule.name || rule.pattern}
+                        </span>
+                        <Chip size="sm" variant="soft">
+                          <Chip.Label>{rule.matchType === 'path' ? '路径' : '进程名'}</Chip.Label>
+                        </Chip>
+                        {rule.includeChildren && (
+                          <Chip size="sm" variant="tertiary">
+                            <Chip.Label>含子进程</Chip.Label>
+                          </Chip>
+                        )}
+                        <Chip size="sm" variant="tertiary">
+                          <Chip.Label>{(rule.protocol || 'all').toUpperCase()}</Chip.Label>
+                        </Chip>
+                        <Chip
+                          size="sm"
+                          color={
+                            rule.action === 'reject'
+                              ? 'danger'
+                              : rule.action === 'direct'
+                                ? 'success'
+                                : 'accent'
+                          }
+                          variant="soft"
+                        >
+                          <Chip.Label>
+                            {rule.action === 'proxy'
+                              ? formatTargetPort(rule.targetPort)
+                              : actionLabelMap[rule.action]}
+                          </Chip.Label>
+                        </Chip>
+                        {isProxy && (
                           <>
-                            {preview.map((item) => (
+                            <span
+                              className={`inline-flex items-center gap-2 rounded-md px-2 py-0.5 text-sm tabular-nums ${
+                                speedActive ? 'bg-default-100 text-foreground' : 'text-default-400'
+                              }`}
+                            >
+                              <span>↑ {calcTraffic(up)}/s</span>
+                              <span>↓ {calcTraffic(down)}/s</span>
+                            </span>
+                            {showTotalTraffic && (
                               <span
-                                key={item}
-                                title={item}
-                                className="max-w-full truncate rounded bg-default-100 px-1.5 py-0.5 font-mono text-sm"
+                                className={`inline-flex items-center gap-2 rounded-md px-2 py-0.5 text-sm tabular-nums ${
+                                  totalActive ? 'bg-default-100 text-foreground' : 'text-default-400'
+                                }`}
                               >
-                                {item}
+                                <span>总 ↑ {calcTraffic(totalUp)}</span>
+                                <span>↓ {calcTraffic(totalDown)}</span>
                               </span>
-                            ))}
-                            {list.length > 3 && (
-                              <span className="shrink-0 text-sm text-default-400">
-                                等 {list.length} 项
+                            )}
+                            {showConnCount && (
+                              <span
+                                className={`inline-flex items-center gap-2 rounded-md px-2 py-0.5 text-sm tabular-nums ${
+                                  connActive ? 'bg-default-100 text-foreground' : 'text-default-400'
+                                }`}
+                              >
+                                <span>TCP {tcpCount}</span>
+                                <span>UDP {udpCount}</span>
+                              </span>
+                            )}
+                            {showActivePids && (
+                              <span
+                                className={`inline-flex items-center rounded-md px-2 py-0.5 text-sm tabular-nums ${
+                                  pidActive ? 'bg-default-100 text-foreground' : 'text-default-400'
+                                }`}
+                              >
+                                进程 {activePids}
                               </span>
                             )}
                           </>
-                        )
-                      })()}
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <Button
+                        )}
+                      </div>
+                      <Switch
                         size="sm"
-                        variant="ghost"
-                        isIconOnly
-                        aria-label="上移"
-                        isDisabled={index === 0 || saving}
-                        onPress={() => void handleMoveRule(index, -1)}
-                      >
-                        <LuArrowUp />
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        isIconOnly
-                        aria-label="下移"
-                        isDisabled={index === divertConfig.rules.length - 1 || saving}
-                        onPress={() => void handleMoveRule(index, 1)}
-                      >
-                        <LuArrowDown />
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        isIconOnly
-                        aria-label="编辑规则"
-                        onPress={() => {
-                          setIsCreating(false)
-                          setPatternInput('')
-                          setEditingRule({ ...rule })
-                        }}
-                      >
-                        <LuPencil />
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="danger-soft"
-                        isIconOnly
-                        aria-label="删除规则"
+                        aria-label={`启用规则 ${rule.name || rule.pattern}`}
+                        isSelected={rule.enabled}
                         isDisabled={saving}
-                        onPress={() => void handleDeleteRule(rule.id)}
+                        onChange={(v) => void handleToggleRule(rule.id, v)}
                       >
-                        <LuTrash2 />
-                      </Button>
+                        <Switch.Content>
+                          <Switch.Control>
+                            <Switch.Thumb />
+                          </Switch.Control>
+                        </Switch.Content>
+                      </Switch>
                     </div>
-                  </div>
-                </Card.Content>
-              </Card>
-            ))
+
+                    <div className="flex items-center justify-between gap-2 text-sm text-default-500">
+                      <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
+                        {(() => {
+                          const list = splitPatternList(rule.pattern)
+                          const preview = list.slice(0, 3)
+                          return (
+                            <>
+                              {preview.map((item) => (
+                                <span
+                                  key={item}
+                                  title={item}
+                                  className="max-w-full truncate rounded bg-default-100 px-1.5 py-0.5 font-mono text-sm"
+                                >
+                                  {item}
+                                </span>
+                              ))}
+                              {list.length > 3 && (
+                                <span className="shrink-0 text-sm text-default-400">
+                                  等 {list.length} 项
+                                </span>
+                              )}
+                            </>
+                          )
+                        })()}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          isIconOnly
+                          aria-label="上移"
+                          isDisabled={index === 0 || saving}
+                          onPress={() => void handleMoveRule(index, -1)}
+                        >
+                          <LuArrowUp />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          isIconOnly
+                          aria-label="下移"
+                          isDisabled={index === divertConfig.rules.length - 1 || saving}
+                          onPress={() => void handleMoveRule(index, 1)}
+                        >
+                          <LuArrowDown />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          isIconOnly
+                          aria-label="编辑规则"
+                          onPress={() => {
+                            setIsCreating(false)
+                            setPatternInput('')
+                            setEditingRule({ ...rule })
+                          }}
+                        >
+                          <LuPencil />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger-soft"
+                          isIconOnly
+                          aria-label="删除规则"
+                          isDisabled={saving}
+                          onPress={() => setDeleteTarget(rule)}
+                        >
+                          <LuTrash2 />
+                        </Button>
+                      </div>
+                    </div>
+
+                    {isProxy && showRecentTargets && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-default-500">
+                        <span className="shrink-0 text-default-400">最近目标：</span>
+                        {recentTargets.length === 0 ? (
+                          <span className="text-default-400">暂无</span>
+                        ) : (
+                          recentTargets.map((target) => (
+                            <span
+                              key={target}
+                              title={target}
+                              className="max-w-[260px] truncate rounded bg-default-100 px-1.5 py-0.5 font-mono text-xs text-foreground"
+                            >
+                              {target}
+                            </span>
+                          ))
+                        )}
+                      </div>
+                    )}
+
+                    {isProxy && (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-divider/60 pt-2 text-xs text-default-500">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                          <Switch
+                            size="sm"
+                            aria-label="显示速度图"
+                            isSelected={showSpeedChart}
+                            isDisabled={saving}
+                            onChange={(v) =>
+                              void handleToggleRuleDisplay(rule.id, { showSpeedChart: v })
+                            }
+                          >
+                            <Switch.Content>
+                              <Switch.Control>
+                                <Switch.Thumb />
+                              </Switch.Control>
+                            </Switch.Content>
+                          </Switch>
+                          <span>速度图</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                          <Switch
+                            size="sm"
+                            aria-label="显示总流量"
+                            isSelected={showTotalTraffic}
+                            isDisabled={saving}
+                            onChange={(v) =>
+                              void handleToggleRuleDisplay(rule.id, { showTotalTraffic: v })
+                            }
+                          >
+                            <Switch.Content>
+                              <Switch.Control>
+                                <Switch.Thumb />
+                              </Switch.Control>
+                            </Switch.Content>
+                          </Switch>
+                          <span>总流量</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                          <Switch
+                            size="sm"
+                            aria-label="显示 TCP/UDP 数量"
+                            isSelected={showConnCount}
+                            isDisabled={saving}
+                            onChange={(v) =>
+                              void handleToggleRuleDisplay(rule.id, { showConnCount: v })
+                            }
+                          >
+                            <Switch.Content>
+                              <Switch.Control>
+                                <Switch.Thumb />
+                              </Switch.Control>
+                            </Switch.Content>
+                          </Switch>
+                          <span>TCP/UDP</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                          <Switch
+                            size="sm"
+                            aria-label="显示命中进程数"
+                            isSelected={showActivePids}
+                            isDisabled={saving}
+                            onChange={(v) =>
+                              void handleToggleRuleDisplay(rule.id, { showActivePids: v })
+                            }
+                          >
+                            <Switch.Content>
+                              <Switch.Control>
+                                <Switch.Thumb />
+                              </Switch.Control>
+                            </Switch.Content>
+                          </Switch>
+                          <span>进程数</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                          <Switch
+                            size="sm"
+                            aria-label="显示最近连接目标"
+                            isSelected={showRecentTargets}
+                            isDisabled={saving}
+                            onChange={(v) =>
+                              void handleToggleRuleDisplay(rule.id, { showRecentTargets: v })
+                            }
+                          >
+                            <Switch.Content>
+                              <Switch.Control>
+                                <Switch.Thumb />
+                              </Switch.Control>
+                            </Switch.Content>
+                          </Switch>
+                          <span>最近目标</span>
+                        </label>
+                      </div>
+                    )}
+                  </Card.Content>
+                </Card>
+              )
+            })
           )}
         </div>
       </div>
@@ -724,6 +1005,17 @@ const ProcessDivert: React.FC = () => {
                         onPress={() => void handleScanFolder()}
                       >
                         {scanning ? '扫描中...' : '扫描文件夹'}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        onPress={() => {
+                          setWildcardInput('')
+                          setWildcardResult(null)
+                          setWildcardOpen(true)
+                        }}
+                      >
+                        <LuAsterisk />
+                        通配符录入
                       </Button>
                     </div>
                     <div className="max-h-44 overflow-y-auto custom-scrollbar rounded-lg border border-divider bg-default-50 p-1.5 space-y-1">
@@ -876,6 +1168,125 @@ const ProcessDivert: React.FC = () => {
                   </Button>
                   <Button variant="primary" isDisabled={saving} onPress={() => void handleSaveRule()}>
                     保存规则
+                  </Button>
+                </Modal.Footer>
+              </Modal.Dialog>
+            </Modal.Container>
+          </Modal.Backdrop>
+        </Modal>
+      )}
+      {deleteTarget && (
+        <ConfirmModal
+          title="删除分流规则"
+          description={`确定要删除分流规则「${deleteTarget.name || '未命名规则'}」吗？`}
+          confirmText="删除"
+          onChange={(open) => {
+            if (!open) setDeleteTarget(null)
+          }}
+          onConfirm={() => handleDeleteRule(deleteTarget.id)}
+        />
+      )}
+      {wildcardOpen && (
+        <Modal>
+          <Modal.Backdrop
+            isOpen={true}
+            onOpenChange={(open) => {
+              if (!open) {
+                setWildcardOpen(false)
+                setWildcardResult(null)
+              }
+            }}
+            variant="blur"
+            className="top-12 h-[calc(100%-48px)]"
+          >
+            <Modal.Container scroll="inside" className="h-full">
+              <Modal.Dialog className="w-170 max-w-[calc(100vw-32px)]">
+                <Modal.Header className="app-drag">
+                  <Modal.Heading>目录通配符录入</Modal.Heading>
+                </Modal.Header>
+                <Modal.Body className="space-y-4">
+                  <div className="space-y-2">
+                    <Label className="block text-sm">路径通配符（支持 * 单层、** 跨多层目录、目录结尾 \）</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        className="flex-1 min-w-0 font-mono"
+                        value={wildcardInput}
+                        onChange={(e) => setWildcardInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            void handlePreviewWildcard(wildcardInput)
+                          }
+                        }}
+                        placeholder="如 C:\Program Files\WindowsApps\OpenAI.Codex_*\**"
+                      />
+                      <Button
+                        variant="secondary"
+                        isDisabled={wildcardScanning || !wildcardInput.trim()}
+                        onPress={() => void handlePreviewWildcard(wildcardInput)}
+                      >
+                        {wildcardScanning ? '扫描中...' : '匹配预览'}
+                      </Button>
+                    </div>
+                    <div className="text-sm text-default-500">
+                      示例：<code>C:\Program Files\WindowsApps\OpenAI.Codex_*\**\Codex.exe</code> 或{' '}
+                      <code>C:\Program Files\WindowsApps\OpenAI.Codex_*\</code>（加入的是通配符本身，升级换目录后仍自动生效）
+                    </div>
+                  </div>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="font-medium">
+                        {wildcardScanning
+                          ? '正在扫描匹配的可执行文件...'
+                          : wildcardResult
+                            ? `匹配到 ${wildcardResult.matches.length} 个 .exe${wildcardResult.truncated ? '（已截断，仅展示部分）' : ''}`
+                            : '输入通配符后将自动预览匹配的 .exe'}
+                      </span>
+                      {wildcardResult?.baseDir && (
+                        <span className="text-default-400 truncate max-w-80" title={wildcardResult.baseDir}>
+                          根目录：{wildcardResult.baseDir}
+                        </span>
+                      )}
+                    </div>
+                    {wildcardResult?.error && (
+                      <div className="rounded-md bg-danger/10 px-3 py-2 text-sm text-danger">
+                        {wildcardResult.error}
+                      </div>
+                    )}
+                    <div className="max-h-60 overflow-y-auto custom-scrollbar rounded-lg border border-divider bg-default-50 p-1.5 space-y-1">
+                      {!wildcardResult || wildcardResult.matches.length === 0 ? (
+                        <div className="py-6 text-center text-sm text-default-400">
+                          {wildcardScanning ? '扫描中...' : '暂无匹配的 .exe 文件'}
+                        </div>
+                      ) : (
+                        wildcardResult.matches.map((item) => (
+                          <div
+                            key={item}
+                            className="flex items-center rounded-md bg-background px-2.5 py-1.5 text-sm"
+                          >
+                            <MiddleEllipsisPath value={item} />
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </Modal.Body>
+                <Modal.Footer>
+                  <Button
+                    variant="secondary"
+                    onPress={() => {
+                      setWildcardOpen(false)
+                      setWildcardResult(null)
+                    }}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    variant="primary"
+                    isDisabled={!wildcardInput.trim()}
+                    onPress={handleConfirmWildcard}
+                  >
+                    加入通配符规则
                   </Button>
                 </Modal.Footer>
               </Modal.Dialog>

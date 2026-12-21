@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"net"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,8 +109,16 @@ func matchSingleAppToken(info ProcInfo, token, matchType string) bool {
 			return false
 		}
 		cleanInfo := strings.ToLower(filepath.Clean(info.Path))
-		cleanPat := strings.ToLower(filepath.Clean(token))
+		rawPat := strings.TrimSpace(token)
+		isDirPrefix := strings.HasSuffix(rawPat, `\`) || strings.HasSuffix(rawPat, `/`)
+		cleanPat := strings.ToLower(filepath.Clean(rawPat))
+		if isDirPrefix {
+			return matchGlobPath(cleanPat+`\**`, cleanInfo)
+		}
 		if strings.ContainsAny(cleanPat, "*?") {
+			if strings.Contains(cleanPat, "**") {
+				return matchGlobPath(cleanPat, cleanInfo)
+			}
 			ok, _ := filepath.Match(cleanPat, cleanInfo)
 			return ok
 		}
@@ -126,6 +135,40 @@ func matchSingleAppToken(info ProcInfo, token, matchType string) bool {
 		return ok
 	}
 	return nameLower == patLower
+}
+
+func matchGlobPath(pattern, target string) bool {
+	pat := strings.ReplaceAll(strings.ToLower(pattern), `\`, `/`)
+	tgt := strings.ReplaceAll(strings.ToLower(target), `\`, `/`)
+	if strings.HasSuffix(pat, "/") {
+		pat += "**"
+	}
+
+	var re strings.Builder
+	re.WriteByte('^')
+	for i := 0; i < len(pat); i++ {
+		if pat[i] == '*' {
+			if i+1 < len(pat) && pat[i+1] == '*' {
+				if i+2 < len(pat) && pat[i+2] == '/' {
+					re.WriteString("(?:.*/)?")
+					i += 2
+				} else {
+					re.WriteString(".*")
+					i++
+				}
+			} else {
+				re.WriteString("[^/]*")
+			}
+		} else if pat[i] == '?' {
+			re.WriteString("[^/]")
+		} else {
+			re.WriteString(regexp.QuoteMeta(string(pat[i])))
+		}
+	}
+	re.WriteByte('$')
+
+	matched, err := regexp.MatchString(re.String(), tgt)
+	return err == nil && matched
 }
 
 func splitRuleTokens(input string) []string {

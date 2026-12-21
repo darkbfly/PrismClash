@@ -7,13 +7,21 @@ import (
 	"time"
 )
 
+const (
+	activePIDWindow  = 60 * time.Second
+	maxRecentTargets = 5
+)
+
 type ruleCounter struct {
-	up       atomic.Uint64
-	down     atomic.Uint64
-	lastUp   uint64
-	lastDown uint64
-	speedUp  uint64
-	speedDn  uint64
+	up            atomic.Uint64
+	down          atomic.Uint64
+	lastUp        uint64
+	lastDown      uint64
+	speedUp       uint64
+	speedDn       uint64
+	metaMu        sync.Mutex
+	pids          map[uint32]time.Time
+	recentTargets []string
 }
 
 // RuleTrafficTracker 按规则 ID 实时统计上传/下载字节数与速率。
@@ -46,9 +54,55 @@ func (t *RuleTrafficTracker) getOrCreate(ruleID string) *ruleCounter {
 	if c, ok = t.counters[ruleID]; ok {
 		return c
 	}
-	c = &ruleCounter{}
+	c = &ruleCounter{
+		pids: make(map[uint32]time.Time),
+	}
 	t.counters[ruleID] = c
 	return c
+}
+
+func (t *RuleTrafficTracker) RecordPID(ruleID string, pid uint32) {
+	if pid == 0 {
+		return
+	}
+	c := t.getOrCreate(ruleID)
+	if c == nil {
+		return
+	}
+	c.metaMu.Lock()
+	if c.pids == nil {
+		c.pids = make(map[uint32]time.Time)
+	}
+	c.pids[pid] = time.Now()
+	c.metaMu.Unlock()
+}
+
+func (t *RuleTrafficTracker) RecordTarget(ruleID string, target string) {
+	if target == "" {
+		return
+	}
+	c := t.getOrCreate(ruleID)
+	if c == nil {
+		return
+	}
+	c.metaMu.Lock()
+	if len(c.recentTargets) > 0 && c.recentTargets[0] == target {
+		c.metaMu.Unlock()
+		return
+	}
+	next := make([]string, 0, maxRecentTargets)
+	next = append(next, target)
+	for _, existing := range c.recentTargets {
+		if existing == target {
+			continue
+		}
+		next = append(next, existing)
+		if len(next) >= maxRecentTargets {
+			break
+		}
+	}
+	c.recentTargets = next
+	c.metaMu.Unlock()
 }
 
 func (t *RuleTrafficTracker) Add(ruleID string, upload, download uint64) {
@@ -99,11 +153,27 @@ func (t *RuleTrafficTracker) Snapshot() map[string]RuleTrafficStat {
 			c.lastUp = up
 			c.lastDown = down
 		}
+		cutoff := now.Add(-activePIDWindow)
+		c.metaMu.Lock()
+		for pid, seenAt := range c.pids {
+			if seenAt.Before(cutoff) {
+				delete(c.pids, pid)
+			}
+		}
+		activePIDs := len(c.pids)
+		var recentTargets []string
+		if len(c.recentTargets) > 0 {
+			recentTargets = append([]string(nil), c.recentTargets...)
+		}
+		c.metaMu.Unlock()
+
 		out[id] = RuleTrafficStat{
 			UploadBytes:   up,
 			DownloadBytes: down,
 			UploadSpeed:   c.speedUp,
 			DownloadSpeed: c.speedDn,
+			ActivePIDs:    activePIDs,
+			RecentTargets: recentTargets,
 		}
 	}
 	return out

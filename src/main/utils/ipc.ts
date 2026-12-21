@@ -79,6 +79,7 @@ import {
   readImageFileDataURL,
   readTextFile,
   resetAppConfig,
+  previewWildcardExe,
   scanExeInFolder,
   setNativeTheme,
   setupFirewall
@@ -410,6 +411,9 @@ export function registerIpcMainHandlers(): void {
   handle('findSystemMihomo', () => findSystemMihomo())
   handle('getFilePath', (_e, ext, title, filterName) => getFilePath(ext, title, filterName))
   handle('scanExeInFolder', (_e, dirPath?: string) => ipcErrorWrapper(scanExeInFolder)(dirPath))
+  handle('previewWildcardExe', (_e, pattern: string) =>
+    ipcErrorWrapper(previewWildcardExe)(pattern)
+  )
   handle('readTextFile', (_e, filePath) => ipcErrorWrapper(readTextFile)(filePath))
   handle('readImageFileDataURL', (_e, filePath) => ipcErrorWrapper(readImageFileDataURL)(filePath))
   handle('getRuntimeConfigStr', ipcErrorWrapper(getRuntimeConfigStr))

@@ -18,6 +18,7 @@ import { LuLayers, LuPencil, LuPlay, LuRotateCw, LuSquare, LuTerminal, LuTrash2 
 import { MdDeleteForever, MdOutlineSpeed } from 'react-icons/md'
 import useSWR from 'swr'
 import BasePage from '@renderer/components/base/base-page'
+import ConfirmModal from '@renderer/components/base/base-confirm'
 import InstanceProxiesDrawer from '@renderer/components/port-instances/instance-proxies-drawer'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useOverrideConfig } from '@renderer/hooks/use-override-config'
@@ -89,6 +90,7 @@ const PortInstances: React.FC = () => {
   const [saving, setSaving] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [proxiesTarget, setProxiesTarget] = useState<PortInstanceConfig | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<PortInstanceConfig | null>(null)
   const [logsModal, setLogsModal] = useState<{ name: string; lines: string[] } | null>(null)
   const [proxyDelays, setProxyDelays] = useState<Record<string, number>>({})
   const [testingDelays, setTestingDelays] = useState(false)
@@ -476,7 +478,7 @@ const PortInstances: React.FC = () => {
                           isIconOnly
                           aria-label="删除实例"
                           isDisabled={isBusy}
-                          onPress={() => void handleDelete(inst)}
+                          onPress={() => setDeleteTarget(inst)}
                         >
                           <LuTrash2 />
                         </Button>
@@ -819,6 +821,17 @@ const PortInstances: React.FC = () => {
             </Modal.Container>
           </Modal.Backdrop>
         </Modal>
+      )}
+      {deleteTarget && (
+        <ConfirmModal
+          title="删除端口实例"
+          description={`确定要删除端口实例「${deleteTarget.name}」（端口 ${deleteTarget.port}）吗？`}
+          confirmText="删除"
+          onChange={(open) => {
+            if (!open) setDeleteTarget(null)
+          }}
+          onConfirm={() => handleDelete(deleteTarget)}
+        />
       )}
     </BasePage>
   )

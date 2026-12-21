@@ -70,6 +70,18 @@ func (r *UDPRelay) SessionCount() int {
 	return len(r.sessions)
 }
 
+func (r *UDPRelay) RuleSessionCounts() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]int)
+	for _, s := range r.sessions {
+		if s.ruleID != "" {
+			out[s.ruleID]++
+		}
+	}
+	return out
+}
+
 func (r *UDPRelay) Forward(
 	ruleID string,
 	isIPv6 bool,

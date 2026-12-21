@@ -26,21 +26,30 @@ type TCPNatEntry struct {
 
 // TCPRelay 同时维护 IPv4 与 IPv6 本地透明中继监听。
 type TCPRelay struct {
-	mu         sync.RWMutex
-	natTab     map[TCPNatKey]TCPNatEntry
-	nextConnID atomic.Uint64
-	listener4  net.Listener
-	listener6  net.Listener
-	port4      uint16
-	port6      uint16
-	onTraffic  func(ruleID string, upload, download uint64)
+	mu          sync.RWMutex
+	natTab      map[TCPNatKey]TCPNatEntry
+	activeConns map[string]int
+	nextConnID  atomic.Uint64
+	listener4   net.Listener
+	listener6   net.Listener
+	port4       uint16
+	port6       uint16
+	onTraffic   func(ruleID string, upload, download uint64)
+	onTarget    func(ruleID string, target string)
 }
 
 func NewTCPRelay(onTraffic func(ruleID string, upload, download uint64)) *TCPRelay {
 	return &TCPRelay{
-		natTab:    make(map[TCPNatKey]TCPNatEntry),
-		onTraffic: onTraffic,
+		natTab:      make(map[TCPNatKey]TCPNatEntry),
+		activeConns: make(map[string]int),
+		onTraffic:   onTraffic,
 	}
+}
+
+func (r *TCPRelay) SetTargetRecorder(fn func(ruleID string, target string)) {
+	r.mu.Lock()
+	r.onTarget = fn
+	r.mu.Unlock()
 }
 
 func (r *TCPRelay) Start() (port4 uint16, port6 uint16, err error) {
@@ -96,6 +105,32 @@ func (r *TCPRelay) Ports() (uint16, uint16) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.port4, r.port6
+}
+
+func (r *TCPRelay) RuleConnCounts() map[string]int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]int, len(r.activeConns))
+	for ruleID, count := range r.activeConns {
+		if count > 0 {
+			out[ruleID] = count
+		}
+	}
+	return out
+}
+
+func (r *TCPRelay) trackConn(ruleID string, delta int) {
+	if ruleID == "" {
+		return
+	}
+	r.mu.Lock()
+	next := r.activeConns[ruleID] + delta
+	if next <= 0 {
+		delete(r.activeConns, ruleID)
+	} else {
+		r.activeConns[ruleID] = next
+	}
+	r.mu.Unlock()
 }
 
 func (r *TCPRelay) PutNAT(isIPv6 bool, srcPort uint16, entry TCPNatEntry) {
@@ -169,6 +204,18 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, isIPv6 bool) {
 
 	proxyAddr := fmt.Sprintf("127.0.0.1:%d", entry.TargetPort)
 	targetHost, initialBuf := PeekHostFromConn(clientConn, defaultPeekTimout)
+	r.mu.RLock()
+	onTarget := r.onTarget
+	r.mu.RUnlock()
+	if onTarget != nil && entry.RuleID != "" {
+		target := targetHost
+		if target == "" && entry.OrigDstIP != nil {
+			target = fmt.Sprintf("%s:%d", entry.OrigDstIP.String(), entry.OrigDstPort)
+		}
+		if target != "" {
+			onTarget(entry.RuleID, target)
+		}
+	}
 	upstream, err := DialSOCKS5TCPHost(proxyAddr, targetHost, entry.OrigDstIP, entry.OrigDstPort)
 	if err != nil {
 		log.Printf("[tcp-relay] socks5 connect rule=%s host=%q %s -> %v:%d failed: %v", entry.RuleID, targetHost, proxyAddr, entry.OrigDstIP, entry.OrigDstPort, err)
@@ -177,6 +224,9 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, isIPv6 bool) {
 	defer upstream.Close()
 
 	ruleID := entry.RuleID
+	r.trackConn(ruleID, 1)
+	defer r.trackConn(ruleID, -1)
+
 	if len(initialBuf) > 0 {
 		n, writeErr := upstream.Write(initialBuf)
 		if writeErr != nil {

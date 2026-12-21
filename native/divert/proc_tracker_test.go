@@ -48,3 +48,74 @@ func TestMatchRulesWithChildAndIPv6(t *testing.T) {
 		t.Fatalf("expected child process udp to fall through to r2, got ok=%v rule=%+v", ok, r2)
 	}
 }
+
+func TestMatchDirectoryWildcardPaths(t *testing.T) {
+	codexDeep := ProcInfo{
+		PID:  1,
+		Name: "Codex.exe",
+		Path: `C:\Program Files\WindowsApps\OpenAI.Codex_26.1215.5372.0_x64__2p2nqsd0c76g0\app\resources\Codex.exe`,
+	}
+	codexFlat := ProcInfo{
+		PID:  2,
+		Name: "Codex.exe",
+		Path: `C:\Program Files\WindowsApps\OpenAI.Codex_26.1216.0.0_x64__2p2nqsd0c76g0\Codex.exe`,
+	}
+	otherApp := ProcInfo{
+		PID:  3,
+		Name: "Codex.exe",
+		Path: `C:\Program Files\WindowsApps\OpenAI.Other_1.0.0_x64__abc\app\Codex.exe`,
+	}
+
+	cases := []struct {
+		name string
+		info ProcInfo
+		pat  string
+		want bool
+	}{
+		{
+			name: "double star matches deep path",
+			info: codexDeep,
+			pat:  `C:\Program Files\WindowsApps\OpenAI.Codex_*\**\Codex.exe`,
+			want: true,
+		},
+		{
+			name: "double star matches zero intermediate dir",
+			info: codexFlat,
+			pat:  `C:\Program Files\WindowsApps\OpenAI.Codex_*\**\Codex.exe`,
+			want: true,
+		},
+		{
+			name: "double star suffix matches any exe under dir",
+			info: codexDeep,
+			pat:  `C:\Program Files\WindowsApps\OpenAI.Codex_*\**`,
+			want: true,
+		},
+		{
+			name: "trailing backslash acts as recursive directory wildcard",
+			info: codexDeep,
+			pat:  `C:\Program Files\WindowsApps\OpenAI.Codex_*\`,
+			want: true,
+		},
+		{
+			name: "does not match sibling package",
+			info: otherApp,
+			pat:  `C:\Program Files\WindowsApps\OpenAI.Codex_*\**\Codex.exe`,
+			want: false,
+		},
+		{
+			name: "single star does not cross directory separator",
+			info: codexDeep,
+			pat:  `C:\Program Files\WindowsApps\OpenAI.Codex_*\Codex.exe`,
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := matchSingleAppToken(tc.info, tc.pat, "path")
+			if got != tc.want {
+				t.Fatalf("pat=%q path=%q: want %v, got %v", tc.pat, tc.info.Path, tc.want, got)
+			}
+		})
+	}
+}

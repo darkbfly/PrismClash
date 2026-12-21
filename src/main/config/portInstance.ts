@@ -100,7 +100,12 @@ export function normalizeProcessDivertConfig(config: ProcessDivertConfig): Proce
               ? Number(rule.targetPort)
               : undefined,
           targetHosts: rule.targetHosts?.trim() || undefined,
-          targetPorts: rule.targetPorts?.trim() || undefined
+          targetPorts: rule.targetPorts?.trim() || undefined,
+          showSpeedChart: rule.showSpeedChart === true,
+          showTotalTraffic: rule.showTotalTraffic !== false,
+          showConnCount: rule.showConnCount !== false,
+          showActivePids: rule.showActivePids !== false,
+          showRecentTargets: rule.showRecentTargets === true
         }))
       : []
   }
