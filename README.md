@@ -1,26 +1,25 @@
-# Sparkle
+# PrismClash
 
-<h3 align="center">Another <a href="https://github.com/MetaCubeX/mihomo">Mihomo</a> GUI</h3>
+<h3 align="center">基于 <a href="https://github.com/xishang0128/sparkle">Sparkle</a> 定制的 <a href="https://github.com/MetaCubeX/mihomo">Mihomo</a> GUI</h3>
 
 <p align="center">
-  <a href="https://github.com/xishang0128/sparkle/releases/latest"><img src="https://img.shields.io/github/v/release/xishang0128/sparkle?label=latest"></a>
-  <a href="https://github.com/xishang0128/sparkle/releases/tag/rolling"><img src="https://img.shields.io/badge/-rolling-orange"></a>
-  <a href="https://t.me/+y7rcYjEKIiI1NzZl"><img src="https://img.shields.io/badge/Telegram-Group-blue?logo=telegram"></a>
+  <a href="https://github.com/darkbfly/PrismClash"><img src="https://img.shields.io/badge/PrismClash-GitHub-blue?logo=github"></a>
+  <a href="https://github.com/MetaCubeX/mihomo"><img src="https://img.shields.io/badge/Core-Mihomo-informational"></a>
 </p>
 
 ## 特性
 
-- [x] 开箱即用，无需服务模式的 Tun
-- [x] 多种配色主题可选，UI 焕然一新
-- [x] 支持大部分 Mihomo 常用配置修改
-- [x] 内置稳定版和预览版 Mihomo 内核
-- [x] 通过 WebDAV 一键备份和恢复配置
-- [x] 强大的覆写功能，任意修订配置文件
-- [x] 深度集成 Sub-Store，轻松管理订阅
+- [x] **多端口订阅隔离**：可为不同订阅创建独立 Mihomo 实例与监听端口
+- [x] **WinDivert 进程分流**（Windows）：无需开启系统代理或 Tun，直接按进程名/路径/目录通配符将指定程序（含子进程）流量导向目标端口，支持 IPv4 / IPv6
+- [x] **规则级实时统计**：每条代理分流规则支持独立开关展示蓝色速度曲线图（默认关闭）、总流量、TCP/UDP 连接数、命中进程数及最近连接目标
+- [x] **本地备份与 WebDAV 备份**：支持一键导出/导入本地 `.zip` 配置备份（兼容原版 Sparkle 备份格式），同时保留 WebDAV 云端备份与恢复
+- [x] **默认管理员运行**（Windows）：打包产物内嵌 `requireAdministrator`，开箱支持 WinDivert 与 Tun 等高权限功能
+- [x] 开箱即用，内置稳定版和预览版 Mihomo 内核
+- [x] 多种配色主题可选，强大的覆写与 Sub-Store 集成
 
 ## 开发
 
-本项目为自用，绝大部分 pr 可能都不会合并，你可以自行 fork 修改。
+本项目为基于 Sparkle 的定制分支，欢迎自行 fork 使用或修改。
 
 ### 环境要求
 
@@ -30,7 +29,7 @@
 
 ### 技术架构
 
-Sparkle 基于 Electron + React + TypeScript 构建
+PrismClash 基于 Electron + React + TypeScript 构建，Windows 进程分流 Sidecar 使用 Go + WinDivert 构建。
 
 #### 前端技术栈
 
@@ -44,6 +43,7 @@ Sparkle 基于 Electron + React + TypeScript 构建
 
 - **Electron** - 应用主进程
 - **Mihomo Core** - 代理内核
+- **WinDivert Sidecar** (`native/divert`) - Windows 进程级流量分流（Go）
 - **sysproxy-go** - 系统代理集成
 
 ### 快速开始
@@ -51,8 +51,8 @@ Sparkle 基于 Electron + React + TypeScript 构建
 1. **克隆项目**
 
 ```bash
-git clone https://github.com/xishang0128/sparkle.git
-cd sparkle
+git clone https://github.com/darkbfly/PrismClash.git
+cd PrismClash
 ```
 
 2. **安装依赖**
@@ -83,19 +83,19 @@ windows 开发时可能会出现页面白屏，关闭 tun（虚拟网卡）即�
 ### 项目结构
 
 ```
-sparkle/
+PrismClash/
 ├── src/
 │   ├── main/               # Electron 主进程
-│   │   ├── core/           # 内核管理
+│   │   ├── core/           # 内核与多实例管理
 │   │   ├── config/         # 配置管理
-│   │   ├── resolve/        # 解析器
-│   │   ├── sys/            # 系统集成
+│   │   ├── resolve/        # 托盘、备份、Webhook 等解析器
+│   │   ├── sys/            # 系统集成（含 WinDivert 调度）
 │   │   └── utils/          # 工具函数
 │   ├── renderer/           # Electron 渲染进程（前端界面）
 │   │   ├── src/
 │   │   │   ├── assets/     # 静态资源
 │   │   │   ├── components/ # React 组件
-│   │   │   ├── pages/      # 页面组件
+│   │   │   ├── pages/      # 页面组件（含多端口实例、进程分流）
 │   │   │   ├── hooks/      # 自定义 hooks
 │   │   │   ├── routes/     # 路由配置
 │   │   │   └── utils/      # 前端工具
@@ -105,10 +105,14 @@ sparkle/
 │   │   └── index.d.ts      # 预加载脚本类型定义
 │   └── shared/             # 共享资源
 │       └── types           # 全局类型定义
-├── resources/              # 应用资源文件
-├── build/                  # 构建配置
-├── extra/                  # 额外资源
+├── native/
+│   └── divert/             # Go + WinDivert 进程分流 Sidecar
+├── scripts/                # 构建与工具脚本
+├── resources/              # 运行时图标与资源文件
+├── build/                  # 打包图标与安装器配置
+├── extra/                  # 额外资源（内核、Sidecar）
 ├── dist/                   # 构建输出目录
+├── build-exe.ps1           # Windows 快捷编译脚本
 ├── electron-builder.yml    # 打包配置
 ├── package.json            # 项目配置
 └── README.md               # 项目说明
@@ -127,7 +131,13 @@ sparkle/
 
 #### 构建命令
 
-- `pnpm build:win` - 构建 Windows 版本
+- `.\build-exe.ps1` - **Windows 推荐**：仅编译生成 `dist\win-unpacked\PrismClash.exe`（自动检测并切换 `Node >= 18`）
+  - `-SkipNative`：跳过 Go service / divert 编译（仅改前端或主进程时提速）
+  - `-KillRunning`：自动结束正在运行的 `PrismClash` / `divert` / `service` / `mihomo` 进程
+  - `-FullPackage`：执行完整打包（NSIS 安装包 + 7z 便携包）
+- `pnpm build:service` - 编译 Windows 服务 `prismclash-service.exe`
+- `pnpm build:divert` - 编译 WinDivert Sidecar `prismclash-divert.exe`
+- `pnpm build:win` - 构建 Windows 完整安装包与便携包
 - `pnpm build:mac` - 构建 macOS 版本
 - `pnpm build:linux` - 构建 Linux 版本
 
@@ -249,12 +259,6 @@ node --version
 - 修改类型定义后需要重启 TypeScript 服务
 - 预加载脚本修改后需要重启应用
 
-## Star History
+## 致谢
 
-<a href="https://www.star-history.com/?repos=xishang0128/sparkle&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=xishang0128/sparkle&type=date&theme=dark&legend=top-left&sealed_token=8SxlRPbsElPsEs9Q_QZ1jaPSZ9Q5E8UAgzHopZ03eHbfFl-j7100-bjDDbbBm8YN5oxxkqEZ_9Mhx7Xc1wnzSyI9pduKkTQReWJaOyZnN3Q38CBRuQlYnDo4kkx7ExoYdyzZgiZo9_IAMeuRLxPozFwu-clyQSZ9oSxBvD8Ldxe8TzMJeY7x-onoQY7Y" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=xishang0128/sparkle&type=date&legend=top-left&sealed_token=8SxlRPbsElPsEs9Q_QZ1jaPSZ9Q5E8UAgzHopZ03eHbfFl-j7100-bjDDbbBm8YN5oxxkqEZ_9Mhx7Xc1wnzSyI9pduKkTQReWJaOyZnN3Q38CBRuQlYnDo4kkx7ExoYdyzZgiZo9_IAMeuRLxPozFwu-clyQSZ9oSxBvD8Ldxe8TzMJeY7x-onoQY7Y" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=xishang0128/sparkle&type=date&legend=top-left&sealed_token=8SxlRPbsElPsEs9Q_QZ1jaPSZ9Q5E8UAgzHopZ03eHbfFl-j7100-bjDDbbBm8YN5oxxkqEZ_9Mhx7Xc1wnzSyI9pduKkTQReWJaOyZnN3Q38CBRuQlYnDo4kkx7ExoYdyzZgiZo9_IAMeuRLxPozFwu-clyQSZ9oSxBvD8Ldxe8TzMJeY7x-onoQY7Y" />
- </picture>
-</a>
+本项目基于 [Sparkle](https://github.com/xishang0128/sparkle) 二次开发，感谢原作者及 [Mihomo](https://github.com/MetaCubeX/mihomo) 社区的贡献。
