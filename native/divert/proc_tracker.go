@@ -287,6 +287,71 @@ func (t *ProcTracker) MatchProcessRules(pid uint32, rules []ProcessRule, protoNa
 	return matchRulesWithMap(pid, rules, t.procs, protoName, dstIP, dstPort)
 }
 
+// MatchAllPIDs 按规则返回当前系统中所有匹配（含启用了 IncludeChildren 的子进程）的运行中 PID 列表。
+func (t *ProcTracker) MatchAllPIDs(rules []ProcessRule) map[string][]uint32 {
+	if len(rules) == 0 {
+		return nil
+	}
+	t.mu.RLock()
+	stale := len(t.procs) == 0 || time.Since(t.lastRefresh) >= procRefreshTTL
+	t.mu.RUnlock()
+	if stale {
+		_ = t.Refresh()
+	}
+
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	out := make(map[string][]uint32)
+	for pid, info := range t.procs {
+		if pid == 0 {
+			continue
+		}
+		matchedForPID := make(map[string]struct{})
+		for _, rule := range rules {
+			if rule.ID == "" || !rule.Enabled {
+				continue
+			}
+			if MatchRule(info, rule) {
+				matchedForPID[rule.ID] = struct{}{}
+			}
+		}
+
+		cur := info
+		visited := map[uint32]struct{}{pid: {}}
+		for depth := 0; depth < maxAncestorDepth; depth++ {
+			if cur.PPID == 0 {
+				break
+			}
+			if _, seen := visited[cur.PPID]; seen {
+				break
+			}
+			visited[cur.PPID] = struct{}{}
+			parent, exists := t.procs[cur.PPID]
+			if !exists {
+				break
+			}
+			for _, rule := range rules {
+				if rule.ID == "" || !rule.Enabled || !rule.IncludeChildren {
+					continue
+				}
+				if _, already := matchedForPID[rule.ID]; already {
+					continue
+				}
+				if MatchRule(parent, rule) {
+					matchedForPID[rule.ID] = struct{}{}
+				}
+			}
+			cur = parent
+		}
+
+		for ruleID := range matchedForPID {
+			out[ruleID] = append(out[ruleID], pid)
+		}
+	}
+	return out
+}
+
 func matchRulesWithMap(pid uint32, rules []ProcessRule, procs map[uint32]ProcInfo, protoName string, dstIP net.IP, dstPort uint16) (ProcessRule, bool) {
 	info, ok := procs[pid]
 	if !ok {

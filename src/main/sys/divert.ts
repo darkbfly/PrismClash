@@ -13,6 +13,7 @@ import { stopChildProcess } from '../core/process-control'
 import { resourcesFilesDir } from '../utils/dirs'
 import { appendAppLog } from '../utils/log'
 import { showNotification } from '../utils/notification'
+import { ProcessMetricsSampler } from '../utils/processMetrics'
 
 interface SidecarRuntime {
   child: ChildProcess
@@ -24,6 +25,7 @@ interface SidecarRuntime {
 let runtime: SidecarRuntime | null = null
 let opQueue: Promise<void> = Promise.resolve()
 let lastError: string | undefined
+const metricsSampler = new ProcessMetricsSampler(2000)
 
 function serializeDivertOp<T>(fn: () => Promise<T>): Promise<T> {
   const run = opQueue.catch(() => {}).then(fn)
@@ -212,6 +214,7 @@ export async function getDivertStatus(): Promise<ProcessDivertStatus> {
   }
 
   if (!runtime) {
+    metricsSampler.clear()
     return {
       running: false,
       available: true,
@@ -233,17 +236,62 @@ export async function getDivertStatus(): Promise<ProcessDivertStatus> {
       ruleStats?: Record<string, ProcessDivertRuleStat>
       error?: string
     }>('/status')
+
+    const pidsToSample: number[] = []
+    if (data.sidecarPid) pidsToSample.push(data.sidecarPid)
+    if (data.ruleStats) {
+      for (const st of Object.values(data.ruleStats)) {
+        if (Array.isArray(st.matchedPids)) {
+          for (const pid of st.matchedPids) {
+            if (pid > 0) pidsToSample.push(pid)
+          }
+        }
+      }
+    }
+    metricsSampler.schedule(pidsToSample)
+
+    const sidecarMetric = metricsSampler.get(data.sidecarPid)
+    let enrichedRuleStats: Record<string, ProcessDivertRuleStat> | undefined
+    if (data.ruleStats) {
+      enrichedRuleStats = {}
+      for (const [ruleId, st] of Object.entries(data.ruleStats)) {
+        const matchedPids = Array.isArray(st.matchedPids) ? st.matchedPids : []
+        let memSum = 0
+        let cpuSum = 0
+        let hasMetric = false
+        for (const pid of matchedPids) {
+          const m = metricsSampler.get(pid)
+          if (!m) continue
+          hasMetric = true
+          memSum += m.memoryBytes
+          cpuSum += m.cpuPercent
+        }
+        enrichedRuleStats[ruleId] = {
+          ...st,
+          matchedPidCount: matchedPids.length,
+          ...(hasMetric
+            ? {
+                memoryBytes: memSum,
+                cpuPercent: Math.min(100, Math.round(cpuSum * 10) / 10)
+              }
+            : {})
+        }
+      }
+    }
+
     return {
       running: Boolean(data.running),
       available: true,
       isAdmin,
       driverLoaded: Boolean(data.driverLoaded),
       sidecarPid: data.sidecarPid,
+      memoryBytes: sidecarMetric?.memoryBytes,
+      cpuPercent: sidecarMetric?.cpuPercent,
       tcpRelayPort: data.tcpRelayPort,
       tcpRelayPort6: data.tcpRelayPort6,
       matchedPackets: data.matchedPackets ?? 0,
       activeUdpSessions: data.activeUdpSessions ?? 0,
-      ruleStats: data.ruleStats,
+      ruleStats: enrichedRuleStats,
       error: data.error || lastError
     }
   } catch (error) {

@@ -82,6 +82,15 @@ jobs:
         with:
           node-version: 25
 
+      - name: Setup Go
+        if: matrix.os == 'windows-latest'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: native/divert/go.mod
+          cache-dependency-path: |
+            native/divert/go.sum
+            native/service/go.sum
+
       - name: Setup pnpm
         run: npm install -g pnpm
 
@@ -188,7 +197,10 @@ jobs:
         shell: bash
         run: |
           if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
-            pnpm build:win ${{ matrix.format }} --${{ matrix.arch }}
+            pnpm run build:service --${{ matrix.arch }}
+            pnpm run build:divert --${{ matrix.arch }}
+            pnpm exec electron-vite build
+            pnpm exec electron-builder --publish never --win ${{ matrix.format }} --${{ matrix.arch }}
           elif [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
             if [[ "${{ matrix.arch }}" == "loong64" ]]; then
               export ELECTRON_MIRROR="https://github.com/darkyzhou/electron-loong64/releases/download/"
@@ -227,8 +239,8 @@ jobs:
         with:
           name: ${{ matrix.os }}-${{ matrix.arch }}${{ matrix.format && '-' || '' }}${{ matrix.format || '' }}
           path: |
-            dist/sparkle*
-            !dist/sparkle.app.plist
-            !dist/sparkle*blockmap*
+            dist/prismclash*
+            !dist/prismclash.app.plist
+            !dist/prismclash*blockmap*
             latest.yml
             changelog.md

@@ -33,6 +33,7 @@ type RuleTrafficStat struct {
 	ActiveTCPConns    int      `json:"activeTcpConns"`
 	ActiveUDPSessions int      `json:"activeUdpSessions"`
 	ActivePIDs        int      `json:"activePids"`
+	MatchedPIDs       []uint32 `json:"matchedPids,omitempty"`
 	RecentTargets     []string `json:"recentTargets,omitempty"`
 }
 

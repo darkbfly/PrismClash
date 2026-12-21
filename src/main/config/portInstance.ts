@@ -105,7 +105,8 @@ export function normalizeProcessDivertConfig(config: ProcessDivertConfig): Proce
           showTotalTraffic: rule.showTotalTraffic !== false,
           showConnCount: rule.showConnCount !== false,
           showActivePids: rule.showActivePids !== false,
-          showRecentTargets: rule.showRecentTargets === true
+          showRecentTargets: rule.showRecentTargets === true,
+          showResourceUsage: rule.showResourceUsage !== false
         }))
       : []
   }

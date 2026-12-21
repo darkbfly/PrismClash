@@ -324,6 +324,7 @@ const ProcessDivert: React.FC = () => {
         | 'showConnCount'
         | 'showActivePids'
         | 'showRecentTargets'
+        | 'showResourceUsage'
       >
     >
   ): Promise<void> => {
@@ -526,6 +527,12 @@ const ProcessDivert: React.FC = () => {
               ) : null}
               <span>命中包数：{status?.matchedPackets ?? 0}</span>
               <span>UDP 会话：{status?.activeUdpSessions ?? 0}</span>
+              {typeof status?.cpuPercent === 'number' && (
+                <span>引擎 CPU：{status.cpuPercent.toFixed(1)}%</span>
+              )}
+              {typeof status?.memoryBytes === 'number' && (
+                <span>引擎内存：{calcTraffic(status.memoryBytes)}</span>
+              )}
             </div>
           </SettingItem>
         </SettingCard>
@@ -563,12 +570,16 @@ const ProcessDivert: React.FC = () => {
               const tcpCount = stat?.activeTcpConns ?? 0
               const udpCount = stat?.activeUdpSessions ?? 0
               const activePids = stat?.activePids ?? 0
+              const matchedPidCount = stat?.matchedPidCount
+              const ruleCpuPct = stat?.cpuPercent
+              const ruleMemBytes = stat?.memoryBytes
               const recentTargets = stat?.recentTargets ?? []
               const showSpeedChart = rule.showSpeedChart === true
               const showTotalTraffic = rule.showTotalTraffic !== false
               const showConnCount = rule.showConnCount !== false
               const showActivePids = rule.showActivePids !== false
               const showRecentTargets = rule.showRecentTargets === true
+              const showResourceUsage = rule.showResourceUsage !== false
               const speedActive = up > 0 || down > 0
               const totalActive = totalUp > 0 || totalDown > 0
               const connActive = tcpCount > 0 || udpCount > 0
@@ -649,12 +660,28 @@ const ProcessDivert: React.FC = () => {
                             {showActivePids && (
                               <span
                                 className={`inline-flex items-center rounded-md px-2 py-0.5 text-sm tabular-nums ${
-                                  pidActive ? 'bg-default-100 text-foreground' : 'text-default-400'
+                                  pidActive || (matchedPidCount ?? 0) > 0
+                                    ? 'bg-default-100 text-foreground'
+                                    : 'text-default-400'
                                 }`}
                               >
-                                进程 {activePids}
+                                {typeof matchedPidCount === 'number'
+                                  ? `进程 ${activePids}/${matchedPidCount}`
+                                  : `进程 ${activePids}`}
                               </span>
                             )}
+                            {showResourceUsage &&
+                              (typeof ruleCpuPct === 'number' ||
+                                typeof ruleMemBytes === 'number') && (
+                                <span className="inline-flex items-center gap-2 rounded-md bg-default-100 px-2 py-0.5 text-sm tabular-nums text-foreground">
+                                  {typeof ruleCpuPct === 'number' && (
+                                    <span>CPU {ruleCpuPct.toFixed(1)}%</span>
+                                  )}
+                                  {typeof ruleMemBytes === 'number' && (
+                                    <span>内存 {calcTraffic(ruleMemBytes)}</span>
+                                  )}
+                                </span>
+                              )}
                           </>
                         )}
                       </div>
@@ -855,6 +882,24 @@ const ProcessDivert: React.FC = () => {
                             </Switch.Content>
                           </Switch>
                           <span>最近目标</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                          <Switch
+                            size="sm"
+                            aria-label="显示 CPU 与内存占用"
+                            isSelected={showResourceUsage}
+                            isDisabled={saving}
+                            onChange={(v) =>
+                              void handleToggleRuleDisplay(rule.id, { showResourceUsage: v })
+                            }
+                          >
+                            <Switch.Content>
+                              <Switch.Control>
+                                <Switch.Thumb />
+                              </Switch.Control>
+                            </Switch.Content>
+                          </Switch>
+                          <span>CPU/内存</span>
                         </label>
                       </div>
                     )}

@@ -156,6 +156,7 @@ func (m *Manager) Status() StatusReport {
 	running := m.running
 	driverLoaded := m.dll != nil && running
 	errStr := m.lastError
+	rules := m.cfg.Rules
 	m.mu.RUnlock()
 
 	p4, p6 := m.tcpRelay.Ports()
@@ -169,6 +170,13 @@ func (m *Manager) Status() StatusReport {
 		st := ruleStats[ruleID]
 		st.ActiveUDPSessions = count
 		ruleStats[ruleID] = st
+	}
+	if running {
+		for ruleID, pids := range m.tracker.MatchAllPIDs(rules) {
+			st := ruleStats[ruleID]
+			st.MatchedPIDs = pids
+			ruleStats[ruleID] = st
+		}
 	}
 
 	return StatusReport{

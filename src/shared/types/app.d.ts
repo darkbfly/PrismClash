@@ -278,6 +278,7 @@ interface ProcessDivertRule {
   showConnCount?: boolean
   showActivePids?: boolean
   showRecentTargets?: boolean
+  showResourceUsage?: boolean
 }
 
 interface ProcessDivertConfig {
@@ -294,6 +295,10 @@ interface ProcessDivertRuleStat {
   activeTcpConns?: number
   activeUdpSessions?: number
   activePids?: number
+  matchedPids?: number[]
+  matchedPidCount?: number
+  memoryBytes?: number
+  cpuPercent?: number
   recentTargets?: string[]
 }
 
@@ -303,6 +308,8 @@ interface ProcessDivertStatus {
   isAdmin: boolean
   driverLoaded: boolean
   sidecarPid?: number
+  memoryBytes?: number
+  cpuPercent?: number
   tcpRelayPort?: number
   tcpRelayPort6?: number
   matchedPackets?: number
