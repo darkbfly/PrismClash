@@ -36,7 +36,7 @@ const Settings: React.FC = () => {
             isIconOnly
             size="sm"
             onPress={() => {
-              window.open('https://github.com/xishang0128/sparkle')
+              window.open('https://github.com/darkbfly/PrismClash')
             }}
             variant="ghost"
             data-color="default"

@@ -29,8 +29,8 @@ export function ensureWindowsElevatedStartup(
         path.join(taskDir(), 'param.txt'),
         process.argv.slice(1).length > 0 ? process.argv.slice(1).join(' ') : 'empty'
       )
-      if (!existsSync(path.join(taskDir(), 'sparkle-run.exe'))) {
-        throw new Error('sparkle-run.exe not found')
+      if (!existsSync(path.join(taskDir(), 'prismclash-run.exe'))) {
+        throw new Error('prismclash-run.exe not found')
       }
       execSync('%SystemRoot%\\System32\\schtasks.exe /run /tn prismclash-run')
     } catch (error) {

@@ -203,7 +203,7 @@ jobs:
           fi
 
           {
-            printf '请为 Sparkle %s 生成本次发布的中文更新日志。\n\n' "$RELEASE_VERSION"
+            printf '请为 PrismClash %s 生成本次发布的中文更新日志。\n\n' "$RELEASE_VERSION"
             printf '以下是从上一个版本以来的 Git 提交标题：\n'
             printf '%s\n' "$TEXT"
           } > changelog-prompt.txt

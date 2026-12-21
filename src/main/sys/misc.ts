@@ -323,7 +323,7 @@ const elevateTaskXml = `<?xml version="1.0" encoding="UTF-16"?>
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>"${path.join(taskDir(), `sparkle-run.exe`)}"</Command>
+      <Command>"${path.join(taskDir(), `prismclash-run.exe`)}"</Command>
       <Arguments>"${exePath()}"</Arguments>
     </Exec>
   </Actions>
@@ -334,8 +334,8 @@ function prepareElevateTaskFile(): string {
   const taskFilePath = path.join(taskDir(), `prismclash-run.xml`)
   writeFileSync(taskFilePath, Buffer.from(`\ufeff${elevateTaskXml}`, 'utf-16le'))
   copyFileSync(
-    path.join(resourcesFilesDir(), 'sparkle-run.exe'),
-    path.join(taskDir(), 'sparkle-run.exe')
+    path.join(resourcesFilesDir(), 'prismclash-run.exe'),
+    path.join(taskDir(), 'prismclash-run.exe')
   )
   return taskFilePath
 }

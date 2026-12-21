@@ -31,8 +31,8 @@
   ${LoopUntil} $R5 >= $R6
 !macroend
 
-!macro QuerySparkleServiceState RESULT
-  nsExec::ExecToStack '"$SYSDIR\sc.exe" query SparkleService'
+!macro QueryPrismClashServiceState RESULT
+  nsExec::ExecToStack '"$SYSDIR\sc.exe" query PrismClashService'
   Pop $R2
   Pop $R3
 
@@ -57,10 +57,10 @@
   ${EndIf}
 !macroend
 
-!macro WaitSparkleServiceStopped
+!macro WaitPrismClashServiceStopped
   StrCpy $R0 0
   ${Do}
-    !insertmacro QuerySparkleServiceState $R1
+    !insertmacro QueryPrismClashServiceState $R1
     ${If} $R1 == "stopped"
     ${OrIf} $R1 == "not-installed"
       ${Break}
@@ -69,16 +69,16 @@
     IntOp $R0 $R0 + 1
   ${LoopUntil} $R0 >= 30
 
-  !insertmacro QuerySparkleServiceState $R1
+  !insertmacro QueryPrismClashServiceState $R1
   ${If} $R1 != "stopped"
   ${AndIf} $R1 != "not-installed"
-    MessageBox MB_ICONSTOP "SparkleService is still running. Please stop the service and run the installer again."
+    MessageBox MB_ICONSTOP "PrismClashService is still running. Please stop the service and run the installer again."
     Abort
   ${EndIf}
 !macroend
 
 !macro DisableSysProxy
-  StrCpy $R1 "$INSTDIR\resources\files\sparkle-service.exe"
+  StrCpy $R1 "$INSTDIR\resources\files\prismclash-service.exe"
   ${If} ${FileExists} "$R1"
     DetailPrint "Disabling system proxy: $R1"
     nsExec::ExecToLog '"$R1" sysproxy disable'
@@ -89,17 +89,17 @@
   ${EndIf}
 !macroend
 
-!macro StopSparkleServiceIfRunning
-  !insertmacro QuerySparkleServiceState $R1
+!macro StopPrismClashServiceIfRunning
+  !insertmacro QueryPrismClashServiceState $R1
 
   ${If} $R1 != "stopped"
   ${AndIf} $R1 != "not-installed"
     StrCpy $sparkleServiceWasRunning "true"
-    DetailPrint "Stopping Sparkle service"
-    nsExec::ExecToStack '"$SYSDIR\sc.exe" stop SparkleService'
+    DetailPrint "Stopping PrismClash service"
+    nsExec::ExecToStack '"$SYSDIR\sc.exe" stop PrismClashService'
     Pop $R2
     Pop $R3
-    !insertmacro WaitSparkleServiceStopped
+    !insertmacro WaitPrismClashServiceStopped
     !insertmacro DisableSysProxy
   ${EndIf}
 !macroend
@@ -107,7 +107,7 @@
 !macro customInit
   !insertmacro EnsureTempSpace
   StrCpy $sparkleServiceWasRunning "false"
-  !insertmacro StopSparkleServiceIfRunning
+  !insertmacro StopPrismClashServiceIfRunning
 !macroend
 
 !macro customInstall
@@ -116,9 +116,9 @@
   ${endIf}
 
   ${If} $sparkleServiceWasRunning == "true"
-    StrCpy $R1 "$INSTDIR\resources\files\sparkle-service.exe"
+    StrCpy $R1 "$INSTDIR\resources\files\prismclash-service.exe"
     ${If} ${FileExists} "$R1"
-      DetailPrint "Starting Sparkle service: $R1"
+      DetailPrint "Starting PrismClash service: $R1"
       nsExec::ExecToLog '"$R1" service start'
       Pop $R2
       ${If} $R2 != 0
