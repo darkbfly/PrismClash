@@ -107,16 +107,24 @@ if (-not $SkipNative) {
     Run-Step "编译 prismclash-divert.exe"  { pnpm run build:divert }
 }
 
+$electronBuilderArgs = @('--publish', 'never', '--win')
+$localElectronDist = Join-Path $PSScriptRoot 'node_modules\electron\dist'
+if (Test-Path -LiteralPath (Join-Path $localElectronDist 'electron.exe')) {
+    Write-Host "==> 使用本地 Electron 目录：$localElectronDist（跳过联网下载）" -ForegroundColor DarkGray
+    $electronBuilderArgs += "-c.electronDist=$localElectronDist"
+}
+
 if ($FullPackage) {
     Run-Step "编译 Electron 并打包 NSIS / 7z 安装包" {
         pnpm exec electron-vite build
         if ($LASTEXITCODE -ne 0) { return }
-        pnpm exec electron-builder --publish never --win
+        pnpm exec electron-builder @electronBuilderArgs
     }
 } else {
     Run-Step "编译 Electron (electron-vite build)" { pnpm exec electron-vite build }
     Run-Step "生成未打包目录 (electron-builder --dir)" {
-        pnpm exec electron-builder --publish never --win --dir
+        $dirArgs = $electronBuilderArgs + '--dir'
+        pnpm exec electron-builder @dirArgs
     }
 }
 
