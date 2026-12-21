@@ -252,6 +252,8 @@ interface PortInstanceRuntime {
   listen: string
   up?: number
   down?: number
+  memoryBytes?: number
+  cpuPercent?: number
   error?: string
 }
 

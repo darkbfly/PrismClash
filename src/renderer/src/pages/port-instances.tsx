@@ -317,9 +317,22 @@ const PortInstances: React.FC = () => {
             <span>
               每个端口实例运行独立的 Mihomo 内核进程与工作目录（各自占用约 20–50 MB 内存），支持绑定不同订阅与覆写。建议配合「进程分流」使用。
             </span>
-            <Chip size="sm" variant="soft">
-              <Chip.Label>已配置 {instances.length} 个</Chip.Label>
-            </Chip>
+            <div className="flex items-center gap-2 shrink-0">
+              {(() => {
+                const totalMem = statuses.reduce(
+                  (sum, s) => sum + (s.status === 'running' ? (s.memoryBytes ?? 0) : 0),
+                  0
+                )
+                return totalMem > 0 ? (
+                  <Chip size="sm" variant="soft">
+                    <Chip.Label>总内存 {calcTraffic(totalMem)}</Chip.Label>
+                  </Chip>
+                ) : null
+              })()}
+              <Chip size="sm" variant="soft">
+                <Chip.Label>已配置 {instances.length} 个</Chip.Label>
+              </Chip>
+            </div>
           </Card.Content>
         </Card>
 
@@ -366,15 +379,29 @@ const PortInstances: React.FC = () => {
                           const up = rt?.up ?? 0
                           const down = rt?.down ?? 0
                           const active = up > 0 || down > 0
+                          const memBytes = rt?.memoryBytes
+                          const cpuPct = rt?.cpuPercent
                           return (
-                            <span
-                              className={`inline-flex items-center gap-2 rounded-md px-2 py-0.5 text-sm tabular-nums ${
-                                active ? 'bg-default-100 text-foreground' : 'text-default-400'
-                              }`}
-                            >
-                              <span>↑ {calcTraffic(up)}/s</span>
-                              <span>↓ {calcTraffic(down)}/s</span>
-                            </span>
+                            <>
+                              <span
+                                className={`inline-flex items-center gap-2 rounded-md px-2 py-0.5 text-sm tabular-nums ${
+                                  active ? 'bg-default-100 text-foreground' : 'text-default-400'
+                                }`}
+                              >
+                                <span>↑ {calcTraffic(up)}/s</span>
+                                <span>↓ {calcTraffic(down)}/s</span>
+                              </span>
+                              {(typeof cpuPct === 'number' || typeof memBytes === 'number') && (
+                                <span className="inline-flex items-center gap-2 rounded-md bg-default-100 px-2 py-0.5 text-sm tabular-nums text-foreground">
+                                  {typeof cpuPct === 'number' && (
+                                    <span>CPU {cpuPct.toFixed(1)}%</span>
+                                  )}
+                                  {typeof memBytes === 'number' && (
+                                    <span>内存 {calcTraffic(memBytes)}</span>
+                                  )}
+                                </span>
+                              )}
+                            </>
                           )
                         })()}
                       </div>

@@ -1,6 +1,7 @@
-import { ChildProcess, spawn } from 'child_process'
+import { ChildProcess, execFile, spawn } from 'child_process'
 import { createInterface } from 'readline'
 import os from 'os'
+import { promisify } from 'util'
 import { rm } from 'fs/promises'
 import { existsSync } from 'fs'
 import axios from 'axios'
@@ -31,6 +32,8 @@ interface InstanceRuntime {
   trafficWs?: WebSocket
   up: number
   down: number
+  memoryBytes?: number
+  cpuPercent?: number
   status: InstanceRuntimeState
   pid?: number
   error?: string
@@ -41,11 +44,122 @@ interface InstanceRuntime {
 }
 
 const ctlParam = process.platform === 'win32' ? '-ext-ctl-pipe' : '-ext-ctl-unix'
+const execFileAsync = promisify(execFile)
 const maxInstanceLogLines = 200
 const maxRestartRetries = 3
+const metricsSampleIntervalMs = 2000
 const instances = new Map<string, InstanceRuntime>()
 const pendingOps = new Map<string, Promise<void>>()
+const prevCpuSamples = new Map<number, { cpuSec: number; timeMs: number }>()
+let lastMetricsSampleAt = 0
+let metricsSampling = false
 let runtimeChangeListener: (() => void) | null = null
+
+async function fetchProcessMetrics(
+  pids: number[]
+): Promise<Map<number, { memoryBytes: number; cpuSec: number }>> {
+  const result = new Map<number, { memoryBytes: number; cpuSec: number }>()
+  if (pids.length === 0) return result
+
+  if (process.platform === 'win32') {
+    const idList = pids.join(',')
+    const psCmd = `Get-Process -Id ${idList} -ErrorAction SilentlyContinue | Select-Object Id,WorkingSet64,CPU | ConvertTo-Json -Compress`
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psCmd],
+      { windowsHide: true, timeout: 4000 }
+    )
+    const trimmed = stdout.trim()
+    if (!trimmed) return result
+    const parsed = JSON.parse(trimmed) as
+      | { Id?: number; WorkingSet64?: number; CPU?: number | null }
+      | Array<{ Id?: number; WorkingSet64?: number; CPU?: number | null }>
+    const rows = Array.isArray(parsed) ? parsed : [parsed]
+    for (const row of rows) {
+      if (typeof row.Id !== 'number') continue
+      result.set(row.Id, {
+        memoryBytes: typeof row.WorkingSet64 === 'number' ? row.WorkingSet64 : 0,
+        cpuSec: typeof row.CPU === 'number' ? row.CPU : 0
+      })
+    }
+    return result
+  }
+
+  const { stdout } = await execFileAsync('ps', ['-o', 'pid=,rss=,cputimes=', '-p', pids.join(',')], {
+    timeout: 4000
+  })
+  for (const line of stdout.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/)
+    if (parts.length < 3) continue
+    const pid = Number(parts[0])
+    const rssKb = Number(parts[1])
+    const cpuSec = Number(parts[2])
+    if (Number.isFinite(pid) && pid > 0) {
+      result.set(pid, {
+        memoryBytes: Number.isFinite(rssKb) ? rssKb * 1024 : 0,
+        cpuSec: Number.isFinite(cpuSec) ? cpuSec : 0
+      })
+    }
+  }
+  return result
+}
+
+function scheduleMetricsSample(): void {
+  const now = Date.now()
+  if (metricsSampling || now - lastMetricsSampleAt < metricsSampleIntervalMs) {
+    return
+  }
+  const activeRuntimes: Array<{ rt: InstanceRuntime; pid: number }> = []
+  for (const rt of instances.values()) {
+    if (rt.status === 'running' && rt.pid) {
+      activeRuntimes.push({ rt, pid: rt.pid })
+    } else {
+      rt.memoryBytes = undefined
+      rt.cpuPercent = undefined
+    }
+  }
+  if (activeRuntimes.length === 0) {
+    prevCpuSamples.clear()
+    return
+  }
+
+  metricsSampling = true
+  lastMetricsSampleAt = now
+  const pids = activeRuntimes.map((item) => item.pid)
+  const cpuCount = Math.max(1, os.cpus().length)
+
+  void fetchProcessMetrics(pids)
+    .then((metricsMap) => {
+      const sampleTime = Date.now()
+      const activePidSet = new Set(pids)
+      for (const pid of prevCpuSamples.keys()) {
+        if (!activePidSet.has(pid)) {
+          prevCpuSamples.delete(pid)
+        }
+      }
+      for (const { rt, pid } of activeRuntimes) {
+        if (rt.pid !== pid || rt.status !== 'running') continue
+        const metric = metricsMap.get(pid)
+        if (!metric) continue
+        rt.memoryBytes = metric.memoryBytes
+        const prev = prevCpuSamples.get(pid)
+        if (prev && sampleTime > prev.timeMs && metric.cpuSec >= prev.cpuSec) {
+          const elapsedSec = (sampleTime - prev.timeMs) / 1000
+          const rawPct = ((metric.cpuSec - prev.cpuSec) / (elapsedSec * cpuCount)) * 100
+          rt.cpuPercent = Math.min(100, Math.max(0, Math.round(rawPct * 10) / 10))
+        } else if (!prev) {
+          rt.cpuPercent = 0
+        }
+        prevCpuSamples.set(pid, { cpuSec: metric.cpuSec, timeMs: sampleTime })
+      }
+    })
+    .catch(() => {
+      // Ignore transient metric query errors.
+    })
+    .finally(() => {
+      metricsSampling = false
+    })
+}
 
 export function setInstanceRuntimeChangeListener(listener: (() => void) | null): void {
   runtimeChangeListener = listener
@@ -389,8 +503,13 @@ async function stopInstanceInternal(id: string): Promise<void> {
   rt.stopping = true
   closeInstanceTrafficStream(rt)
   const child = rt.child
+  if (rt.pid) {
+    prevCpuSamples.delete(rt.pid)
+  }
   rt.child = undefined
   rt.pid = undefined
+  rt.memoryBytes = undefined
+  rt.cpuPercent = undefined
   if (child) {
     await stopChildProcess(child)
   }
@@ -400,6 +519,7 @@ async function stopInstanceInternal(id: string): Promise<void> {
 }
 
 export function listInstanceStatuses(): PortInstanceRuntime[] {
+  scheduleMetricsSample()
   return Array.from(instances.values()).map((rt) => ({
     id: rt.config.id,
     status: rt.status,
@@ -408,6 +528,8 @@ export function listInstanceStatuses(): PortInstanceRuntime[] {
     listen: rt.config.listen || '127.0.0.1',
     up: rt.up,
     down: rt.down,
+    memoryBytes: rt.memoryBytes,
+    cpuPercent: rt.cpuPercent,
     error: rt.error
   }))
 }
