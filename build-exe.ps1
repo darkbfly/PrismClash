@@ -1,0 +1,138 @@
+﻿param(
+    [switch]$FullPackage,
+    [switch]$SkipNative,
+    [switch]$KillRunning
+)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+
+Set-Location -LiteralPath $PSScriptRoot
+
+function Ensure-ModernNode {
+    $minMajor = 18
+    $currentVer = $null
+    if (Get-Command node -ErrorAction SilentlyContinue) {
+        $raw = (node -v 2>$null) -replace '^v', ''
+        if ($raw -match '^(\d+)\.') {
+            $currentVer = [int]$Matches[1]
+        }
+    }
+
+    if ($currentVer -and $currentVer -ge $minMajor) {
+        Write-Host "==> 使用 Node.js v$(node -v -replace '^v','')" -ForegroundColor DarkGray
+        return
+    }
+
+    $candidates = @()
+    if (Test-Path 'D:\nvm') {
+        Get-ChildItem 'D:\nvm' -Directory -Filter 'v*' -ErrorAction SilentlyContinue | ForEach-Object {
+            if ($_.Name -match '^v(\d+)\.(\d+)\.(\d+)') {
+                $exe = Join-Path $_.FullName 'node.exe'
+                if ((Test-Path -LiteralPath $exe) -and ([int]$Matches[1] -ge $minMajor)) {
+                    $candidates += [PSCustomObject]@{
+                        Dir     = $_.FullName
+                        Version = [version]"$($Matches[1]).$($Matches[2]).$($Matches[3])"
+                    }
+                }
+            }
+        }
+    }
+    $piNodeDir = Join-Path $env:LOCALAPPDATA 'pi-node\current'
+    if (Test-Path -LiteralPath (Join-Path $piNodeDir 'node.exe')) {
+        $piRaw = (& (Join-Path $piNodeDir 'node.exe') -v 2>$null) -replace '^v', ''
+        if ($piRaw -match '^(\d+)\.(\d+)\.(\d+)' -and [int]$Matches[1] -ge $minMajor) {
+            $candidates += [PSCustomObject]@{
+                Dir     = $piNodeDir
+                Version = [version]"$($Matches[1]).$($Matches[2]).$($Matches[3])"
+            }
+        }
+    }
+
+    $picked = $candidates | Sort-Object Version -Descending | Select-Object -First 1
+    if (-not $picked) {
+        throw "当前 Node.js 版本过低（需要 >= v$minMajor），且未在 D:\nvm 或 pi-node 中找到可用版本。"
+    }
+
+    $env:PATH = "$($picked.Dir);$env:PATH"
+    Write-Host "==> 当前默认 Node 版本过低，已临时切换为 $($picked.Dir) (v$($picked.Version))" -ForegroundColor Yellow
+}
+
+Ensure-ModernNode
+
+$stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+
+function Run-Step {
+    param(
+        [string]$Title,
+        [scriptblock]$Action
+    )
+    Write-Host "`n==> $Title" -ForegroundColor Cyan
+    & $Action
+    if ($LASTEXITCODE -ne 0) {
+        throw "步骤失败（exit code = $LASTEXITCODE）: $Title"
+    }
+}
+
+# 检查是否已有进程占用 dist\win-unpacked
+$unpackedRoot = (Join-Path $PSScriptRoot 'dist\win-unpacked').ToLower()
+$alwaysNames = @('PrismClash', 'prismclash-divert', 'prismclash-service', 'sparkle-service')
+$sharedNames = @('mihomo', 'mihomo-alpha')
+
+$running = @()
+$running += Get-Process -Name $alwaysNames -ErrorAction SilentlyContinue
+$running += Get-Process -Name $sharedNames -ErrorAction SilentlyContinue | Where-Object {
+    # 仅匹配当前仓库 dist\win-unpacked 下的内核；权限受限无法读路径时也纳入提示/清理
+    if (-not $_.Path) { return $true }
+    $_.Path.ToLower().StartsWith($unpackedRoot)
+}
+
+if ($running) {
+    if ($KillRunning) {
+        Write-Host "==> 正在结束运行中的进程..." -ForegroundColor Yellow
+        $running | Select-Object Name, Id | Format-Table -AutoSize
+        $running | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 1
+    } else {
+        Write-Host "检测到以下进程正在运行，可能会锁定输出文件：" -ForegroundColor Yellow
+        $running | Select-Object Name, Id | Format-Table -AutoSize
+        Write-Host "请先退出 PrismClash，或使用 -KillRunning 参数自动结束。" -ForegroundColor Yellow
+        exit 1
+    }
+}
+
+if (-not $SkipNative) {
+    Run-Step "编译 prismclash-service.exe" { pnpm run build:service }
+    Run-Step "编译 prismclash-divert.exe"  { pnpm run build:divert }
+}
+
+if ($FullPackage) {
+    Run-Step "编译 Electron 并打包 NSIS / 7z 安装包" {
+        pnpm exec electron-vite build
+        if ($LASTEXITCODE -ne 0) { return }
+        pnpm exec electron-builder --publish never --win
+    }
+} else {
+    Run-Step "编译 Electron (electron-vite build)" { pnpm exec electron-vite build }
+    Run-Step "生成未打包目录 (electron-builder --dir)" {
+        pnpm exec electron-builder --publish never --win --dir
+    }
+}
+
+$stopwatch.Stop()
+Write-Host "`n==> 编译完成！耗时 $([math]::Round($stopwatch.Elapsed.TotalSeconds, 1)) 秒" -ForegroundColor Green
+
+$outputs = @(
+    'dist\win-unpacked\PrismClash.exe',
+    'dist\win-unpacked\resources\files\prismclash-divert.exe',
+    'dist\win-unpacked\resources\files\prismclash-service.exe'
+)
+foreach ($rel in $outputs) {
+    $full = Join-Path $PSScriptRoot $rel
+    if (Test-Path -LiteralPath $full) {
+        $item = Get-Item -LiteralPath $full
+        $sizeMB = [math]::Round($item.Length / 1MB, 2)
+        Write-Host ("  - {0}  ({1} MB, {2})" -f $rel, $sizeMB, $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'))
+    }
+}

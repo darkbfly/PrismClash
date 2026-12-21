@@ -578,8 +578,8 @@ const ProcessDivert: React.FC = () => {
               return (
                 <Card key={rule.id} className="relative overflow-hidden border border-divider">
                   {isProxy && showSpeedChart && (
-                    <div className="pointer-events-none absolute inset-0 opacity-20">
-                      <TrafficChart data={chartData} isActive={false} />
+                    <div className="pointer-events-none absolute inset-0 opacity-25">
+                      <TrafficChart data={chartData} isActive={false} color="#3b82f6" />
                     </div>
                   )}
                   <Card.Content className="relative z-10 p-3 space-y-2">

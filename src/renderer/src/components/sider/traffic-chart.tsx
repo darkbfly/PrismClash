@@ -3,6 +3,7 @@ import React, { useId, useMemo } from 'react'
 export interface TrafficChartProps {
   data: Array<{ traffic: number; index: number }>
   isActive: boolean
+  color?: string
 }
 
 interface Point {
@@ -66,7 +67,7 @@ function createMonotoneAreaPath(values: number[]): string {
 }
 
 const TrafficChart: React.FC<TrafficChartProps> = (props) => {
-  const { data, isActive } = props
+  const { data, isActive, color } = props
   const id = useId()
 
   const areaPath = useMemo(() => {
@@ -75,7 +76,7 @@ const TrafficChart: React.FC<TrafficChartProps> = (props) => {
   }, [data])
 
   const gradientId = `traffic-gradient-${id.replaceAll(':', '')}`
-  const chartColor = isActive ? 'var(--accent-foreground)' : 'var(--foreground)'
+  const chartColor = color ?? (isActive ? 'var(--accent-foreground)' : 'var(--foreground)')
 
   return (
     <svg

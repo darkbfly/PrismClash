@@ -120,6 +120,27 @@ function resolveWildcardBaseDir(normalizedPattern: string): string {
   return path.normalize(base)
 }
 
+function patternSegmentToRegExp(segment: string): RegExp {
+  const seg = segment.toLowerCase()
+  let source = '^'
+  for (let i = 0; i < seg.length; i++) {
+    if (seg[i] === '*') {
+      if (seg[i + 1] === '*') {
+        source += '.*'
+        i++
+      } else {
+        source += '.*'
+      }
+    } else if (seg[i] === '?') {
+      source += '.'
+    } else {
+      source += escapeRegExp(seg[i])
+    }
+  }
+  source += '$'
+  return new RegExp(source)
+}
+
 export async function previewWildcardExe(rawPattern: string): Promise<{
   normalizedPattern: string
   baseDir: string
@@ -147,6 +168,17 @@ export async function previewWildcardExe(rawPattern: string): Promise<{
   }
 
   const matcher = globPathToRegExp(normalizedPattern)
+  const relPattern = normalizedPattern
+    .replaceAll('\\', '/')
+    .slice(baseDir.replaceAll('\\', '/').replace(/\/$/, '').length)
+    .replace(/^\/+/, '')
+  const patternSegments = relPattern ? relPattern.split('/').filter(Boolean) : []
+  const segmentMatchers = patternSegments.map((seg) => ({
+    raw: seg,
+    hasGlobStar: seg.includes('**'),
+    re: patternSegmentToRegExp(seg)
+  }))
+
   const matches: string[] = []
   const maxMatches = 200
   const maxDepth = 10
@@ -154,7 +186,7 @@ export async function previewWildcardExe(rawPattern: string): Promise<{
   let visitedDirs = 0
   let truncated = false
 
-  const walk = async (currentDir: string, depth: number): Promise<void> => {
+  const walk = async (currentDir: string, depth: number, unbounded: boolean): Promise<void> => {
     if (depth > maxDepth || matches.length >= maxMatches || visitedDirs >= maxVisitedDirs) {
       if (matches.length >= maxMatches || visitedDirs >= maxVisitedDirs) {
         truncated = true
@@ -168,6 +200,7 @@ export async function previewWildcardExe(rawPattern: string): Promise<{
     } catch {
       return
     }
+    const segRule = !unbounded && depth < segmentMatchers.length ? segmentMatchers[depth] : null
     for (const entry of entries) {
       if (matches.length >= maxMatches) {
         truncated = true
@@ -175,7 +208,15 @@ export async function previewWildcardExe(rawPattern: string): Promise<{
       }
       const fullPath = path.join(currentDir, entry.name)
       if (entry.isDirectory()) {
-        await walk(fullPath, depth + 1)
+        if (segRule) {
+          if (segRule.raw === '**') {
+            await walk(fullPath, depth + 1, true)
+          } else if (segRule.re.test(entry.name.toLowerCase())) {
+            await walk(fullPath, depth + 1, segRule.hasGlobStar)
+          }
+        } else {
+          await walk(fullPath, depth + 1, unbounded)
+        }
       } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.exe')) {
         if (matcher.test(fullPath.replaceAll('\\', '/').toLowerCase())) {
           matches.push(fullPath)
@@ -185,7 +226,7 @@ export async function previewWildcardExe(rawPattern: string): Promise<{
   }
 
   try {
-    await walk(baseDir, 0)
+    await walk(baseDir, 0, false)
   } catch {
     return {
       normalizedPattern,
