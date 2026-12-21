@@ -95,7 +95,7 @@ const InstanceProxiesDrawer: React.FC<Props> = ({ instance, onClose }) => {
             <Modal.Header className="app-drag flex items-center justify-between gap-2">
               <div>
                 <Modal.Heading>{instance.name} · 节点与策略组</Modal.Heading>
-                <p className="text-xs text-default-500">
+                <p className="text-sm text-default-500">
                   {instance.listen || '127.0.0.1'}:{instance.port}
                 </p>
               </div>
@@ -174,10 +174,10 @@ const InstanceProxiesDrawer: React.FC<Props> = ({ instance, onClose }) => {
                                         className="min-w-0 flex-1 text-left"
                                         onClick={() => void handleSelectProxy(group.name, member.name)}
                                       >
-                                        <div className="truncate text-sm font-medium">
+                                        <div className="truncate text-base font-medium">
                                           {member.name}
                                         </div>
-                                        <div className="text-xs text-default-500">{member.type}</div>
+                                        <div className="text-sm text-default-500">{member.type}</div>
                                       </button>
                                       <Button
                                         size="sm"

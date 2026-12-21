@@ -1,6 +1,11 @@
 import { getAppConfig } from '../config'
 import dayjs from 'dayjs'
 import AdmZip from 'adm-zip'
+import { dialog } from 'electron'
+import { existsSync } from 'fs'
+import { writeFile } from 'fs/promises'
+import path from 'path'
+import { mainWindow } from '..'
 import {
   appConfigPath,
   controledMihomoConfigPath,
@@ -13,6 +18,100 @@ import {
   themesDir
 } from '../utils/dirs'
 
+const BACKUP_CONFIG_FILES = ['config.yaml', 'mihomo.yaml', 'profile.yaml', 'override.yaml']
+
+function createBackupZip(): AdmZip {
+  const zip = new AdmZip()
+  const files = [
+    appConfigPath(),
+    controledMihomoConfigPath(),
+    profileConfigPath(),
+    overrideConfigPath()
+  ]
+  for (const file of files) {
+    if (existsSync(file)) {
+      zip.addLocalFile(file)
+    }
+  }
+
+  const folders: Array<[string, string]> = [
+    [themesDir(), 'themes'],
+    [profilesDir(), 'profiles'],
+    [overrideDir(), 'override'],
+    [subStoreDir(), 'substore']
+  ]
+  for (const [folder, zipPath] of folders) {
+    if (existsSync(folder)) {
+      zip.addLocalFolder(folder, zipPath)
+    }
+  }
+
+  return zip
+}
+
+function validateAndExtractZip(zip: AdmZip, targetDir: string): void {
+  const entries = zip.getEntries()
+  const hasKnownConfig = entries.some((entry) => {
+    const normalized = entry.entryName.replace(/\\/g, '/').replace(/^\.\//, '')
+    return BACKUP_CONFIG_FILES.includes(normalized)
+  })
+  if (!hasKnownConfig) {
+    throw new Error('所选文件不是有效的 PrismClash / Sparkle 备份压缩包')
+  }
+
+  const resolvedRoot = path.resolve(targetDir)
+  for (const entry of entries) {
+    const resolvedEntry = path.resolve(resolvedRoot, entry.entryName)
+    if (
+      resolvedEntry !== resolvedRoot &&
+      !resolvedEntry.startsWith(`${resolvedRoot}${path.sep}`)
+    ) {
+      throw new Error(`备份压缩包包含非法路径：${entry.entryName}`)
+    }
+  }
+
+  zip.extractAllTo(resolvedRoot, true)
+}
+
+export async function exportLocalBackup(): Promise<string | null> {
+  const defaultFileName = `prismclash_${process.platform}_${dayjs(new Date()).format('YYYY-MM-DD_HH-mm-ss')}.zip`
+  const options: Electron.SaveDialogOptions = {
+    title: '导出本地备份',
+    defaultPath: defaultFileName,
+    filters: [{ name: 'ZIP 备份文件', extensions: ['zip'] }]
+  }
+  const result = mainWindow
+    ? await dialog.showSaveDialog(mainWindow, options)
+    : await dialog.showSaveDialog(options)
+
+  if (result.canceled || !result.filePath) {
+    return null
+  }
+
+  const zip = createBackupZip()
+  await writeFile(result.filePath, zip.toBuffer())
+  return result.filePath
+}
+
+export async function importLocalBackup(): Promise<boolean> {
+  const options: Electron.OpenDialogOptions = {
+    title: '导入本地备份',
+    properties: ['openFile'],
+    filters: [{ name: 'ZIP 备份文件', extensions: ['zip'] }]
+  }
+  const result = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, options)
+    : await dialog.showOpenDialog(options)
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return false
+  }
+
+  const zip = new AdmZip(result.filePaths[0])
+  validateAndExtractZip(zip, dataDir())
+  return true
+}
+
 export async function webdavBackup(): Promise<boolean> {
   const { createClient } = await import('webdav/dist/node/index.js')
   const {
@@ -21,16 +120,7 @@ export async function webdavBackup(): Promise<boolean> {
     webdavPassword = '',
     webdavDir = 'prismclash'
   } = await getAppConfig()
-  const zip = new AdmZip()
-
-  zip.addLocalFile(appConfigPath())
-  zip.addLocalFile(controledMihomoConfigPath())
-  zip.addLocalFile(profileConfigPath())
-  zip.addLocalFile(overrideConfigPath())
-  zip.addLocalFolder(themesDir(), 'themes')
-  zip.addLocalFolder(profilesDir(), 'profiles')
-  zip.addLocalFolder(overrideDir(), 'override')
-  zip.addLocalFolder(subStoreDir(), 'substore')
+  const zip = createBackupZip()
   const date = new Date()
   const zipFileName = `${process.platform}_${dayjs(date).format('YYYY-MM-DD_HH-mm-ss')}.zip`
 
@@ -62,7 +152,7 @@ export async function webdavRestore(filename: string): Promise<void> {
   })
   const zipData = await client.getFileContents(`${webdavDir}/${filename}`)
   const zip = new AdmZip(zipData as Buffer)
-  zip.extractAllTo(dataDir(), true)
+  validateAndExtractZip(zip, dataDir())
 }
 
 export async function listWebdavBackups(): Promise<string[]> {

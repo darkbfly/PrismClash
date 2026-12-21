@@ -334,6 +334,8 @@ const operations: Record<WebhookCategory, string[]> = {
     'setupFirewall'
   ],
   tools: [
+    'exportLocalBackup',
+    'importLocalBackup',
     'webdavBackup',
     'webdavRestore',
     'webdavDelete',

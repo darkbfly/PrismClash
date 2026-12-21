@@ -441,6 +441,14 @@ export async function getInterfaces(): Promise<Record<string, NetworkInterfaceIn
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getInterfaces'))
 }
 
+export async function exportLocalBackup(): Promise<string | null> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('exportLocalBackup'))
+}
+
+export async function importLocalBackup(): Promise<boolean> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('importLocalBackup'))
+}
+
 export async function webdavBackup(): Promise<boolean> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('webdavBackup'))
 }

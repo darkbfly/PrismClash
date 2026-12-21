@@ -188,7 +188,7 @@ const PortInstances: React.FC = () => {
     >
       <div className="p-3 space-y-3">
         <Card className="border border-divider">
-          <Card.Content className="py-2.5 px-3 text-xs text-default-500 flex items-center justify-between gap-2">
+          <Card.Content className="py-2.5 px-3 text-sm text-default-500 flex items-center justify-between gap-2">
             <span>
               每个端口实例运行独立的 Mihomo 内核进程与工作目录（各自占用约 20–50 MB 内存），支持绑定不同订阅与覆写。建议配合「进程分流」使用。
             </span>
@@ -202,8 +202,8 @@ const PortInstances: React.FC = () => {
           <Card className="border border-dashed border-divider">
             <Card.Content className="py-12 flex flex-col items-center gap-3 text-center">
               <LuLayers className="text-3xl text-default-400" />
-              <div className="text-sm font-medium">尚未配置隔离端口实例</div>
-              <div className="text-xs text-default-500">
+              <div className="text-base font-medium">尚未配置隔离端口实例</div>
+              <div className="text-sm text-default-500">
                 点击右上角「新增端口实例」，为不同订阅分配独立本地 Mixed 端口（如 20001 / 20002）
               </div>
               <Button size="sm" variant="primary" onPress={handleOpenCreate}>
@@ -225,7 +225,7 @@ const PortInstances: React.FC = () => {
                   <Card.Content className="p-3 space-y-2">
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0 flex items-center gap-2 flex-wrap">
-                        <span className="font-semibold text-base truncate">{inst.name}</span>
+                        <span className="font-bold text-md truncate">{inst.name}</span>
                         <Chip size="sm" color={statusColorMap[state]} variant="soft">
                           <Chip.Label>{statusLabelMap[state]}</Chip.Label>
                         </Chip>
@@ -235,7 +235,7 @@ const PortInstances: React.FC = () => {
                           </Chip.Label>
                         </Chip>
                         {rt?.pid && (
-                          <span className="text-xs text-default-500">PID {rt.pid}</span>
+                          <span className="text-sm text-default-500">PID {rt.pid}</span>
                         )}
                       </div>
                       <Switch
@@ -253,7 +253,7 @@ const PortInstances: React.FC = () => {
                       </Switch>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-default-500">
+                    <div className="flex items-center justify-between gap-2 flex-wrap text-sm text-default-500">
                       <div className="flex items-center gap-3 flex-wrap">
                         <span>订阅：{profileName}</span>
                         <span>
@@ -339,7 +339,7 @@ const PortInstances: React.FC = () => {
                     </div>
 
                     {rt?.error && (
-                      <div className="rounded bg-danger/10 px-2.5 py-1.5 text-xs text-danger break-all">
+                      <div className="rounded bg-danger/10 px-2.5 py-1.5 text-sm text-danger break-all">
                         {rt.error}
                       </div>
                     )}
@@ -368,7 +368,7 @@ const PortInstances: React.FC = () => {
                 </Modal.Header>
                 <Modal.Body className="space-y-3 py-3">
                   <div className="space-y-1">
-                    <Label className="text-xs">实例名称</Label>
+                    <Label className="text-sm">实例名称</Label>
                     <Input
                       value={editing.name}
                       onChange={(e) => setEditing({ ...editing, name: e.target.value })}
@@ -377,7 +377,7 @@ const PortInstances: React.FC = () => {
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <Label className="text-xs">监听端口</Label>
+                      <Label className="text-sm">监听端口</Label>
                       <Input
                         type="number"
                         value={String(editing.port)}
@@ -388,7 +388,7 @@ const PortInstances: React.FC = () => {
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-xs">监听地址</Label>
+                      <Label className="text-sm">监听地址</Label>
                       <Select
                         aria-label="监听地址"
                         value={editing.listen || '127.0.0.1'}
@@ -414,7 +414,7 @@ const PortInstances: React.FC = () => {
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-xs">绑定订阅</Label>
+                    <Label className="text-sm">绑定订阅</Label>
                     <Select
                       aria-label="绑定订阅"
                       value={editing.profileId || null}
@@ -454,12 +454,12 @@ const PortInstances: React.FC = () => {
                     </Switch>
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-xs">额外独立覆写（按顺序执行）</Label>
+                    <Label className="text-sm">额外独立覆写（按顺序执行）</Label>
                     <Surface variant="secondary" className="rounded-lg p-2 space-y-1">
                       {(editing.overrideIds ?? []).map((ovId) => {
                         const ov = overrides.find((o) => o.id === ovId)
                         return (
-                          <div key={ovId} className="flex items-center justify-between gap-2 text-xs">
+                          <div key={ovId} className="flex items-center justify-between gap-2 text-sm">
                             <span className="truncate">{ov?.name || ovId}</span>
                             <Button
                               size="sm"
@@ -544,7 +544,7 @@ const PortInstances: React.FC = () => {
                   <Modal.Heading>{logsModal.name} · 最近日志</Modal.Heading>
                 </Modal.Header>
                 <Modal.Body>
-                  <pre className="max-h-96 overflow-auto rounded-lg bg-default-100 p-3 text-xs font-mono whitespace-pre-wrap break-all">
+                  <pre className="max-h-96 overflow-auto rounded-lg bg-default-100 p-3 text-sm font-mono whitespace-pre-wrap break-all">
                     {logsModal.lines.length > 0 ? logsModal.lines.join('\n') : '暂无日志输出'}
                   </pre>
                 </Modal.Body>

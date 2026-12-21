@@ -112,7 +112,14 @@ import {
   getCurrentProfileStr,
   getOverrideProfileStr
 } from '../core/factory'
-import { listWebdavBackups, webdavBackup, webdavDelete, webdavRestore } from '../resolve/backup'
+import {
+  exportLocalBackup,
+  importLocalBackup,
+  listWebdavBackups,
+  webdavBackup,
+  webdavDelete,
+  webdavRestore
+} from '../resolve/backup'
 import { getInterfaces } from '../sys/interface'
 import {
   closeTrayIcon,
@@ -417,6 +424,8 @@ export function registerIpcMainHandlers(): void {
   handle('openUWPTool', ipcErrorWrapper(openUWPTool))
   handle('setupFirewall', ipcErrorWrapper(setupFirewall))
   handle('getInterfaces', getInterfaces)
+  handle('exportLocalBackup', ipcErrorWrapper(exportLocalBackup))
+  handle('importLocalBackup', ipcErrorWrapper(importLocalBackup))
   handle('webdavBackup', ipcErrorWrapper(webdavBackup))
   handle('webdavRestore', (_e, filename) => ipcErrorWrapper(webdavRestore)(filename))
   handle('listWebdavBackups', ipcErrorWrapper(listWebdavBackups))

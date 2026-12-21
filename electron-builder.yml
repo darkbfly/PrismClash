@@ -29,6 +29,7 @@ win:
   target:
     - nsis
     - 7z
+  requestedExecutionLevel: requireAdministrator
   artifactName: ${name}-windows-${version}-${arch}-portable.${ext}
 nsis:
   artifactName: ${name}-windows-${version}-${arch}-setup.${ext}

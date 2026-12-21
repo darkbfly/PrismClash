@@ -216,7 +216,7 @@ const ProcessDivert: React.FC = () => {
       <div className="p-3 space-y-3">
         {tunEnabled && (
           <Card className="border border-warning bg-warning/10">
-            <Card.Content className="py-2.5 px-3 text-xs text-warning">
+            <Card.Content className="py-2.5 px-3 text-sm text-warning">
               当前已开启虚拟网卡 (Tun) 模式，为防止流量双重接管产生环路，WinDivert 进程分流已被互斥锁定。如需使用请先关闭虚拟网卡。
             </Card.Content>
           </Card>
@@ -224,7 +224,7 @@ const ProcessDivert: React.FC = () => {
 
         {status && !status.isAdmin && (
           <Card className="border border-danger bg-danger/10">
-            <Card.Content className="py-2.5 px-3 text-xs text-danger">
+            <Card.Content className="py-2.5 px-3 text-sm text-danger">
               当前进程未具备管理员权限，无法加载 WinDivert 驱动。请以管理员身份启动 PrismClash。
             </Card.Content>
           </Card>
@@ -232,6 +232,7 @@ const ProcessDivert: React.FC = () => {
 
         <SettingCard header="WinDivert 透明进程分流（支持 IPv4 / IPv6）">
           <SettingItem
+            compatKey="legacy"
             title="启用 WinDivert 进程分流"
             actions={
               <Chip size="sm" color={status?.running ? 'success' : 'default'} variant="soft">
@@ -254,7 +255,7 @@ const ProcessDivert: React.FC = () => {
               </Switch.Content>
             </Switch>
           </SettingItem>
-          <SettingItem title="跳过局域网与私网地址" divider>
+          <SettingItem compatKey="legacy" title="跳过局域网与私网地址" divider>
             <Switch
               size="sm"
               aria-label="跳过局域网与私网地址"
@@ -269,8 +270,8 @@ const ProcessDivert: React.FC = () => {
               </Switch.Content>
             </Switch>
           </SettingItem>
-          <SettingItem title="引擎状态">
-            <div className="flex flex-wrap gap-2 text-xs text-default-500">
+          <SettingItem compatKey="legacy" title="引擎状态">
+            <div className="flex flex-wrap items-center gap-3 text-sm text-default-500">
               <span>驱动：{status?.driverLoaded ? '已加载' : '未加载'}</span>
               {status?.sidecarPid ? <span>PID：{status.sidecarPid}</span> : null}
               {status?.tcpRelayPort ? (
@@ -286,23 +287,23 @@ const ProcessDivert: React.FC = () => {
         </SettingCard>
 
         {status?.error && (
-          <div className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger break-all">
+          <div className="rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger break-all">
             {status.error}
           </div>
         )}
 
         <div className="space-y-2">
           <div className="flex items-center justify-between px-1">
-            <span className="text-sm font-semibold">进程分流规则（按顺序优先匹配）</span>
-            <span className="text-xs text-default-500">共 {divertConfig.rules.length} 条</span>
+            <span className="text-base font-semibold">进程分流规则（按顺序优先匹配）</span>
+            <span className="text-sm text-default-500">共 {divertConfig.rules.length} 条</span>
           </div>
 
           {divertConfig.rules.length === 0 ? (
             <Card className="border border-dashed border-divider">
               <Card.Content className="py-10 flex flex-col items-center gap-2 text-center">
                 <LuGitFork className="text-3xl text-default-400" />
-                <div className="text-sm font-medium">暂无进程分流规则</div>
-                <div className="text-xs text-default-500">
+                <div className="text-base font-medium">暂无进程分流规则</div>
+                <div className="text-sm text-default-500">
                   无需开启系统代理或 Tun，直接按进程将指定软件流量导向 20001 / 20002 等多开端口
                 </div>
               </Card.Content>
@@ -313,7 +314,7 @@ const ProcessDivert: React.FC = () => {
                 <Card.Content className="p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex items-center gap-2 flex-wrap">
-                      <span className="font-semibold text-sm truncate">
+                      <span className="font-bold text-base truncate">
                         {rule.name || rule.pattern}
                       </span>
                       <Chip size="sm" variant="soft">
@@ -360,7 +361,7 @@ const ProcessDivert: React.FC = () => {
                     </Switch>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 text-xs text-default-500">
+                  <div className="flex items-center justify-between gap-2 text-sm text-default-500">
                     <span className="truncate font-mono">{rule.pattern}</span>
                     <div className="flex items-center gap-1 shrink-0">
                       <Button
@@ -431,7 +432,7 @@ const ProcessDivert: React.FC = () => {
                 </Modal.Header>
                 <Modal.Body className="space-y-3 py-3">
                   <div className="space-y-1">
-                    <Label className="text-xs">规则备注（可选）</Label>
+                    <Label className="text-sm">规则备注（可选）</Label>
                     <Input
                       value={editingRule.name || ''}
                       onChange={(e) => setEditingRule({ ...editingRule, name: e.target.value })}
@@ -440,7 +441,7 @@ const ProcessDivert: React.FC = () => {
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <Label className="text-xs">匹配方式</Label>
+                      <Label className="text-sm">匹配方式</Label>
                       <Select
                         aria-label="匹配方式"
                         value={editingRule.matchType}
@@ -472,7 +473,7 @@ const ProcessDivert: React.FC = () => {
                       </Select>
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-xs">传输协议</Label>
+                      <Label className="text-sm">传输协议</Label>
                       <Select
                         aria-label="传输协议"
                         value={editingRule.protocol || 'all'}
@@ -508,7 +509,7 @@ const ProcessDivert: React.FC = () => {
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-xs">进程表达式（支持分号分隔多个及 * 通配符）</Label>
+                    <Label className="text-sm">进程表达式（支持分号分隔多个及 * 通配符）</Label>
                     <div className="flex gap-2">
                       <Input
                         className="flex-1"
@@ -539,7 +540,7 @@ const ProcessDivert: React.FC = () => {
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <Label className="text-xs">分流动作</Label>
+                      <Label className="text-sm">分流动作</Label>
                       <Select
                         aria-label="分流动作"
                         value={editingRule.action}
@@ -575,7 +576,7 @@ const ProcessDivert: React.FC = () => {
                     </div>
                     {editingRule.action === 'proxy' && (
                       <div className="space-y-1">
-                        <Label className="text-xs">目标端口</Label>
+                        <Label className="text-sm">目标端口</Label>
                         <Select
                           aria-label="目标端口"
                           value={String(editingRule.targetPort || primaryMixedPort)}
@@ -612,7 +613,7 @@ const ProcessDivert: React.FC = () => {
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <Label className="text-xs">目标 IP / CIDR（可选，留空为全部）</Label>
+                      <Label className="text-sm">目标 IP / CIDR（可选，留空为全部）</Label>
                       <Input
                         value={editingRule.targetHosts || ''}
                         onChange={(e) =>
@@ -622,7 +623,7 @@ const ProcessDivert: React.FC = () => {
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-xs">目标端口过滤（可选，留空为全部）</Label>
+                      <Label className="text-sm">目标端口过滤（可选，留空为全部）</Label>
                       <Input
                         value={editingRule.targetPorts || ''}
                         onChange={(e) =>

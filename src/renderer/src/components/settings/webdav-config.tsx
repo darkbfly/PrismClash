@@ -3,7 +3,13 @@ import { Input, Button, Spinner } from '@heroui/react'
 import React, { useState } from 'react'
 import SettingCard from '../base/base-setting-card'
 import SettingItem from '../base/base-setting-item'
-import { listWebdavBackups, webdavBackup } from '@renderer/utils/ipc'
+import {
+  exportLocalBackup,
+  importLocalBackup,
+  listWebdavBackups,
+  relaunchApp,
+  webdavBackup
+} from '@renderer/utils/ipc'
 import WebdavRestoreModal from './webdav-restore-modal'
 import debounce from '@renderer/utils/debounce'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
@@ -12,6 +18,8 @@ import { notify } from '@renderer/utils/notification'
 const WebdavConfig: React.FC = () => {
   const { appConfig, patchAppConfig } = useAppConfig()
   const { webdavUrl, webdavUsername, webdavPassword, webdavDir = 'prismclash' } = appConfig || {}
+  const [exportingLocal, setExportingLocal] = useState(false)
+  const [importingLocal, setImportingLocal] = useState(false)
   const [backuping, setBackuping] = useState(false)
   const [restoring, setRestoring] = useState(false)
   const [filenames, setFilenames] = useState<string[]>([])
@@ -24,6 +32,35 @@ const WebdavConfig: React.FC = () => {
     },
     500
   )
+  const handleLocalExport = async (): Promise<void> => {
+    setExportingLocal(true)
+    try {
+      const savedPath = await exportLocalBackup()
+      if (savedPath) {
+        notify('本地备份导出成功', { body: savedPath, variant: 'success' })
+      }
+    } catch (e) {
+      notify(`导出失败：${e}`, { variant: 'danger' })
+    } finally {
+      setExportingLocal(false)
+    }
+  }
+
+  const handleLocalImport = async (): Promise<void> => {
+    setImportingLocal(true)
+    try {
+      const imported = await importLocalBackup()
+      if (imported) {
+        notify('本地备份导入成功，正在重启应用', { variant: 'success' })
+        await relaunchApp()
+      }
+    } catch (e) {
+      notify(`导入失败：${e}`, { variant: 'danger' })
+    } finally {
+      setImportingLocal(false)
+    }
+  }
+
   const handleBackup = async (): Promise<void> => {
     setBackuping(true)
     try {
@@ -53,6 +90,32 @@ const WebdavConfig: React.FC = () => {
       {restoreOpen && (
         <WebdavRestoreModal filenames={filenames} onClose={() => setRestoreOpen(false)} />
       )}
+      <SettingCard header="本地备份">
+        <SettingItem compatKey="legacy" title="导出 / 导入配置备份" divider={false}>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              onPress={handleLocalExport}
+              variant="primary"
+              data-color="default"
+              isPending={exportingLocal}
+              isDisabled={exportingLocal || importingLocal}
+            >
+              {exportingLocal ? <Spinner size="sm" color="current" /> : null}导出备份
+            </Button>
+            <Button
+              size="sm"
+              onPress={handleLocalImport}
+              variant="secondary"
+              data-color="default"
+              isPending={importingLocal}
+              isDisabled={exportingLocal || importingLocal}
+            >
+              {importingLocal ? <Spinner size="sm" color="current" /> : null}导入备份
+            </Button>
+          </div>
+        </SettingItem>
+      </SettingCard>
       <SettingCard header="WebDAV 备份">
         <SettingItem compatKey="legacy" title="WebDAV 地址" divider>
           <Input
