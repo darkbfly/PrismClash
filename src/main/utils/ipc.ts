@@ -150,6 +150,31 @@ import { getUserAgent } from './userAgent'
 import { appendAppLog, clearCachedMihomoLogs, getCachedMihomoLogs } from './log'
 import { ageIdentityToRecipient, generateAgeKeyPair } from './age'
 import {
+  getPortInstances,
+  getProcessDivertConfig,
+  savePortInstances,
+  saveProcessDivertConfig
+} from '../config'
+import {
+  getInstanceLogs,
+  listInstanceStatuses,
+  restartInstance,
+  startInstance,
+  stopInstance,
+  syncAllInstances
+} from '../core/instanceManager'
+import {
+  instanceChangeProxy,
+  instanceCloseConnections,
+  instanceConnections,
+  instanceGroupDelay,
+  instanceGroups,
+  instanceProxyDelay,
+  instanceUnfixedProxy,
+  instanceUpdateProxyProviders
+} from '../core/instanceApi'
+import { getDivertStatus, setDivertEnabled, syncDivertFromConfig } from '../sys/divert'
+import {
   operationData,
   runWebhookOperation,
   testWebhook,
@@ -475,4 +500,50 @@ export function registerIpcMainHandlers(): void {
     setNotQuitDialog()
     app.quit()
   })
+  handle('getPortInstances', ipcErrorWrapper(getPortInstances))
+  handle('savePortInstances', (_e, instances: PortInstanceConfig[]) =>
+    ipcErrorWrapper(async (next: PortInstanceConfig[]) => {
+      const saved = await savePortInstances(next)
+      await syncAllInstances()
+      void syncDivertFromConfig().catch(() => {})
+      return saved
+    })(instances)
+  )
+  handle('listInstanceStatuses', () => listInstanceStatuses())
+  handle('startPortInstance', (_e, id: string) => ipcErrorWrapper(startInstance)(id))
+  handle('stopPortInstance', (_e, id: string) => ipcErrorWrapper(stopInstance)(id))
+  handle('restartPortInstance', (_e, id: string) => ipcErrorWrapper(restartInstance)(id))
+  handle('getPortInstanceLogs', (_e, id: string) => getInstanceLogs(id))
+  handle('instanceGroups', (_e, id: string) => ipcErrorWrapper(instanceGroups)(id))
+  handle('instanceChangeProxy', (_e, id: string, group: string, proxy: string) =>
+    ipcErrorWrapper(instanceChangeProxy)(id, group, proxy)
+  )
+  handle('instanceUnfixedProxy', (_e, id: string, group: string) =>
+    ipcErrorWrapper(instanceUnfixedProxy)(id, group)
+  )
+  handle('instanceProxyDelay', (_e, id: string, proxy: string, url?: string, provider?: string) =>
+    ipcErrorWrapper(instanceProxyDelay)(id, proxy, url, provider)
+  )
+  handle('instanceGroupDelay', (_e, id: string, group: string, url?: string) =>
+    ipcErrorWrapper(instanceGroupDelay)(id, group, url)
+  )
+  handle('instanceConnections', (_e, id: string) => ipcErrorWrapper(instanceConnections)(id))
+  handle('instanceCloseConnections', (_e, id: string, name?: string) =>
+    ipcErrorWrapper(instanceCloseConnections)(id, name)
+  )
+  handle('instanceUpdateProxyProviders', (_e, id: string, name: string) =>
+    ipcErrorWrapper(instanceUpdateProxyProviders)(id, name)
+  )
+  handle('getProcessDivertConfig', ipcErrorWrapper(getProcessDivertConfig))
+  handle('saveProcessDivertConfig', (_e, config: ProcessDivertConfig) =>
+    ipcErrorWrapper(async (next: ProcessDivertConfig) => {
+      const saved = await saveProcessDivertConfig(next)
+      await syncDivertFromConfig()
+      return saved
+    })(config)
+  )
+  handle('setProcessDivertEnabled', (_e, enabled: boolean) =>
+    ipcErrorWrapper(setDivertEnabled)(enabled)
+  )
+  handle('getProcessDivertStatus', ipcErrorWrapper(getDivertStatus))
 }

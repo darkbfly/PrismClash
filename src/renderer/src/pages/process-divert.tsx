@@ -1,0 +1,653 @@
+import { Button, Card, Chip, Input, Label, ListBox, Modal, Select, Switch } from '@heroui/react'
+import React, { useEffect, useState } from 'react'
+import { FaPlus } from 'react-icons/fa6'
+import {
+  LuArrowDown,
+  LuArrowUp,
+  LuFolderOpen,
+  LuGitFork,
+  LuPencil,
+  LuTrash2
+} from 'react-icons/lu'
+import useSWR from 'swr'
+import BasePage from '@renderer/components/base/base-page'
+import SettingCard from '@renderer/components/base/base-setting-card'
+import SettingItem from '@renderer/components/base/base-setting-item'
+import { useAppConfig } from '@renderer/hooks/use-app-config'
+import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
+import { useProfileConfig } from '@renderer/hooks/use-profile-config'
+import {
+  getFilePath,
+  getProcessDivertStatus,
+  saveProcessDivertConfig,
+  setProcessDivertEnabled
+} from '@renderer/utils/ipc'
+import { notify } from '@renderer/utils/notification'
+
+function createEmptyRule(defaultPort: number): ProcessDivertRule {
+  return {
+    id: `rule_${Date.now().toString(36)}`,
+    enabled: true,
+    name: '',
+    matchType: 'name',
+    pattern: '',
+    includeChildren: true,
+    protocol: 'all',
+    action: 'proxy',
+    targetPort: defaultPort,
+    targetHosts: '',
+    targetPorts: ''
+  }
+}
+
+const actionLabelMap: Record<ProcessDivertAction, string> = {
+  proxy: '走代理端口',
+  direct: '直连 (DIRECT)',
+  reject: '阻断 (REJECT)'
+}
+
+const ProcessDivert: React.FC = () => {
+  const { appConfig, mutateAppConfig } = useAppConfig()
+  const { controledMihomoConfig } = useControledMihomoConfig()
+  const { profileConfig } = useProfileConfig()
+  const primaryMixedPort = controledMihomoConfig?.['mixed-port'] || 7890
+  const tunEnabled = Boolean(controledMihomoConfig?.tun?.enable)
+  const instances = appConfig?.portInstances ?? []
+  const profiles = profileConfig?.items ?? []
+
+  const divertConfig: ProcessDivertConfig = appConfig?.processDivert ?? {
+    enabled: false,
+    bypassPrivateNetwork: true,
+    rules: []
+  }
+
+  const { data: status, mutate: mutateStatus } = useSWR(
+    'process-divert-status',
+    getProcessDivertStatus,
+    { refreshInterval: 3000, shouldRetryOnError: false }
+  )
+
+  const [editingRule, setEditingRule] = useState<ProcessDivertRule | null>(null)
+  const [isCreating, setIsCreating] = useState(false)
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    const handler = (): void => {
+      void mutateStatus()
+      void mutateAppConfig()
+    }
+    window.electron.ipcRenderer.on('processDivertStatusUpdated', handler)
+    return (): void => {
+      window.electron.ipcRenderer.removeListener('processDivertStatusUpdated', handler)
+    }
+  }, [mutateStatus, mutateAppConfig])
+
+  const portOptions = [
+    {
+      port: primaryMixedPort,
+      label: `主端口 (${primaryMixedPort})`
+    },
+    ...instances.map((inst) => {
+      const profileName = profiles.find((p) => p.id === inst.profileId)?.name || '未绑定'
+      return {
+        port: inst.port,
+        label: `${inst.port} · ${inst.name} (${profileName})`
+      }
+    })
+  ]
+
+  const formatTargetPort = (port: number | undefined): string => {
+    if (!port) return `主端口 (${primaryMixedPort})`
+    const found = portOptions.find((o) => o.port === port)
+    return found ? found.label : `端口 ${port}`
+  }
+
+  const persistConfig = async (next: ProcessDivertConfig): Promise<void> => {
+    setSaving(true)
+    try {
+      await saveProcessDivertConfig(next)
+      await mutateAppConfig()
+      await mutateStatus()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleToggleMaster = async (enabled: boolean): Promise<void> => {
+    setSaving(true)
+    try {
+      const nextStatus = await setProcessDivertEnabled(enabled)
+      await mutateStatus(nextStatus, false)
+      await mutateAppConfig()
+    } catch (e) {
+      notify(e, { variant: 'danger' })
+      await mutateStatus().catch(() => {})
+      mutateAppConfig()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleToggleBypassPrivate = async (bypassPrivateNetwork: boolean): Promise<void> => {
+    try {
+      await persistConfig({ ...divertConfig, bypassPrivateNetwork })
+    } catch (e) {
+      notify(e, { variant: 'danger' })
+    }
+  }
+
+  const handleSaveRule = async (): Promise<void> => {
+    if (!editingRule) return
+    try {
+      const nextRules = isCreating
+        ? [...divertConfig.rules, editingRule]
+        : divertConfig.rules.map((r) => (r.id === editingRule.id ? editingRule : r))
+      await persistConfig({ ...divertConfig, rules: nextRules })
+      setEditingRule(null)
+    } catch (e) {
+      notify(e, { variant: 'danger' })
+    }
+  }
+
+  const handleToggleRule = async (id: string, enabled: boolean): Promise<void> => {
+    try {
+      const nextRules = divertConfig.rules.map((r) => (r.id === id ? { ...r, enabled } : r))
+      await persistConfig({ ...divertConfig, rules: nextRules })
+    } catch (e) {
+      notify(e, { variant: 'danger' })
+    }
+  }
+
+  const handleMoveRule = async (index: number, delta: -1 | 1): Promise<void> => {
+    const target = index + delta
+    if (target < 0 || target >= divertConfig.rules.length) return
+    const nextRules = [...divertConfig.rules]
+    const [moved] = nextRules.splice(index, 1)
+    nextRules.splice(target, 0, moved)
+    try {
+      await persistConfig({ ...divertConfig, rules: nextRules })
+    } catch (e) {
+      notify(e, { variant: 'danger' })
+    }
+  }
+
+  const handleDeleteRule = async (id: string): Promise<void> => {
+    try {
+      await persistConfig({
+        ...divertConfig,
+        rules: divertConfig.rules.filter((r) => r.id !== id)
+      })
+    } catch (e) {
+      notify(e, { variant: 'danger' })
+    }
+  }
+
+  const handlePickExe = async (): Promise<void> => {
+    if (!editingRule) return
+    const picked = await getFilePath(['exe'], '选择需要分流的程序')
+    if (picked && picked[0]) {
+      setEditingRule({
+        ...editingRule,
+        matchType: 'path',
+        pattern: picked[0],
+        name: editingRule.name || picked[0].split(/[\\/]/).pop() || ''
+      })
+    }
+  }
+
+  return (
+    <BasePage
+      title="进程分流"
+      header={
+        <Button
+          size="sm"
+          variant="primary"
+          className="app-nodrag"
+          onPress={() => {
+            setIsCreating(true)
+            setEditingRule(createEmptyRule(instances[0]?.port || primaryMixedPort))
+          }}
+        >
+          <FaPlus className="text-xs" />
+          新增规则
+        </Button>
+      }
+    >
+      <div className="p-3 space-y-3">
+        {tunEnabled && (
+          <Card className="border border-warning bg-warning/10">
+            <Card.Content className="py-2.5 px-3 text-xs text-warning">
+              当前已开启虚拟网卡 (Tun) 模式，为防止流量双重接管产生环路，WinDivert 进程分流已被互斥锁定。如需使用请先关闭虚拟网卡。
+            </Card.Content>
+          </Card>
+        )}
+
+        {status && !status.isAdmin && (
+          <Card className="border border-danger bg-danger/10">
+            <Card.Content className="py-2.5 px-3 text-xs text-danger">
+              当前进程未具备管理员权限，无法加载 WinDivert 驱动。请以管理员身份启动 PrismClash。
+            </Card.Content>
+          </Card>
+        )}
+
+        <SettingCard header="WinDivert 透明进程分流（支持 IPv4 / IPv6）">
+          <SettingItem
+            title="启用 WinDivert 进程分流"
+            actions={
+              <Chip size="sm" color={status?.running ? 'success' : 'default'} variant="soft">
+                <Chip.Label>{status?.running ? '运行中' : '未运行'}</Chip.Label>
+              </Chip>
+            }
+            divider
+          >
+            <Switch
+              size="sm"
+              aria-label="启用 WinDivert 进程分流"
+              isSelected={Boolean(status?.running || divertConfig.enabled)}
+              isDisabled={saving || tunEnabled || (status ? !status.available : false)}
+              onChange={(v) => void handleToggleMaster(v)}
+            >
+              <Switch.Content>
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+              </Switch.Content>
+            </Switch>
+          </SettingItem>
+          <SettingItem title="跳过局域网与私网地址" divider>
+            <Switch
+              size="sm"
+              aria-label="跳过局域网与私网地址"
+              isSelected={divertConfig.bypassPrivateNetwork}
+              isDisabled={saving}
+              onChange={(v) => void handleToggleBypassPrivate(v)}
+            >
+              <Switch.Content>
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+              </Switch.Content>
+            </Switch>
+          </SettingItem>
+          <SettingItem title="引擎状态">
+            <div className="flex flex-wrap gap-2 text-xs text-default-500">
+              <span>驱动：{status?.driverLoaded ? '已加载' : '未加载'}</span>
+              {status?.sidecarPid ? <span>PID：{status.sidecarPid}</span> : null}
+              {status?.tcpRelayPort ? (
+                <span>
+                  Relay：{status.tcpRelayPort}
+                  {status.tcpRelayPort6 ? ` / v6:${status.tcpRelayPort6}` : ''}
+                </span>
+              ) : null}
+              <span>命中包数：{status?.matchedPackets ?? 0}</span>
+              <span>UDP 会话：{status?.activeUdpSessions ?? 0}</span>
+            </div>
+          </SettingItem>
+        </SettingCard>
+
+        {status?.error && (
+          <div className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger break-all">
+            {status.error}
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-sm font-semibold">进程分流规则（按顺序优先匹配）</span>
+            <span className="text-xs text-default-500">共 {divertConfig.rules.length} 条</span>
+          </div>
+
+          {divertConfig.rules.length === 0 ? (
+            <Card className="border border-dashed border-divider">
+              <Card.Content className="py-10 flex flex-col items-center gap-2 text-center">
+                <LuGitFork className="text-3xl text-default-400" />
+                <div className="text-sm font-medium">暂无进程分流规则</div>
+                <div className="text-xs text-default-500">
+                  无需开启系统代理或 Tun，直接按进程将指定软件流量导向 20001 / 20002 等多开端口
+                </div>
+              </Card.Content>
+            </Card>
+          ) : (
+            divertConfig.rules.map((rule, index) => (
+              <Card key={rule.id} className="border border-divider">
+                <Card.Content className="p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                      <span className="font-semibold text-sm truncate">
+                        {rule.name || rule.pattern}
+                      </span>
+                      <Chip size="sm" variant="soft">
+                        <Chip.Label>{rule.matchType === 'path' ? '路径' : '进程名'}</Chip.Label>
+                      </Chip>
+                      {rule.includeChildren && (
+                        <Chip size="sm" variant="tertiary">
+                          <Chip.Label>含子进程</Chip.Label>
+                        </Chip>
+                      )}
+                      <Chip size="sm" variant="tertiary">
+                        <Chip.Label>{(rule.protocol || 'all').toUpperCase()}</Chip.Label>
+                      </Chip>
+                      <Chip
+                        size="sm"
+                        color={
+                          rule.action === 'reject'
+                            ? 'danger'
+                            : rule.action === 'direct'
+                              ? 'success'
+                              : 'accent'
+                        }
+                        variant="soft"
+                      >
+                        <Chip.Label>
+                          {rule.action === 'proxy'
+                            ? formatTargetPort(rule.targetPort)
+                            : actionLabelMap[rule.action]}
+                        </Chip.Label>
+                      </Chip>
+                    </div>
+                    <Switch
+                      size="sm"
+                      aria-label={`启用规则 ${rule.name || rule.pattern}`}
+                      isSelected={rule.enabled}
+                      isDisabled={saving}
+                      onChange={(v) => void handleToggleRule(rule.id, v)}
+                    >
+                      <Switch.Content>
+                        <Switch.Control>
+                          <Switch.Thumb />
+                        </Switch.Control>
+                      </Switch.Content>
+                    </Switch>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-xs text-default-500">
+                    <span className="truncate font-mono">{rule.pattern}</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        isIconOnly
+                        aria-label="上移"
+                        isDisabled={index === 0 || saving}
+                        onPress={() => void handleMoveRule(index, -1)}
+                      >
+                        <LuArrowUp />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        isIconOnly
+                        aria-label="下移"
+                        isDisabled={index === divertConfig.rules.length - 1 || saving}
+                        onPress={() => void handleMoveRule(index, 1)}
+                      >
+                        <LuArrowDown />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        isIconOnly
+                        aria-label="编辑规则"
+                        onPress={() => {
+                          setIsCreating(false)
+                          setEditingRule({ ...rule })
+                        }}
+                      >
+                        <LuPencil />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger-soft"
+                        isIconOnly
+                        aria-label="删除规则"
+                        isDisabled={saving}
+                        onPress={() => void handleDeleteRule(rule.id)}
+                      >
+                        <LuTrash2 />
+                      </Button>
+                    </div>
+                  </div>
+                </Card.Content>
+              </Card>
+            ))
+          )}
+        </div>
+      </div>
+
+      {editingRule && (
+        <Modal>
+          <Modal.Backdrop
+            isOpen={true}
+            onOpenChange={(open) => {
+              if (!open) setEditingRule(null)
+            }}
+            variant="blur"
+            className="top-12 h-[calc(100%-48px)]"
+          >
+            <Modal.Container scroll="inside" className="h-full">
+              <Modal.Dialog className="w-135 max-w-[calc(100vw-32px)]">
+                <Modal.Header className="app-drag">
+                  <Modal.Heading>{isCreating ? '新增分流规则' : '编辑分流规则'}</Modal.Heading>
+                </Modal.Header>
+                <Modal.Body className="space-y-3 py-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs">规则备注（可选）</Label>
+                    <Input
+                      value={editingRule.name || ''}
+                      onChange={(e) => setEditingRule({ ...editingRule, name: e.target.value })}
+                      placeholder="例如：Chrome 走订阅 A"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs">匹配方式</Label>
+                      <Select
+                        aria-label="匹配方式"
+                        value={editingRule.matchType}
+                        onChange={(val) =>
+                          setEditingRule({
+                            ...editingRule,
+                            matchType: val === 'path' ? 'path' : 'name'
+                          })
+                        }
+                      >
+                        <Select.Trigger>
+                          <Select.Value>
+                            {editingRule.matchType === 'path' ? '完整路径' : '进程名称'}
+                          </Select.Value>
+                          <Select.Indicator />
+                        </Select.Trigger>
+                        <Select.Popover>
+                          <ListBox>
+                            <ListBox.Item id="name" textValue="进程名称">
+                              进程名称 (如 chrome.exe)
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                            <ListBox.Item id="path" textValue="完整路径">
+                              完整路径 (如 C:\...\app.exe)
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                          </ListBox>
+                        </Select.Popover>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">传输协议</Label>
+                      <Select
+                        aria-label="传输协议"
+                        value={editingRule.protocol || 'all'}
+                        onChange={(val) =>
+                          setEditingRule({
+                            ...editingRule,
+                            protocol:
+                              val === 'tcp' || val === 'udp' ? val : 'all'
+                          })
+                        }
+                      >
+                        <Select.Trigger>
+                          <Select.Value>{(editingRule.protocol || 'all').toUpperCase()}</Select.Value>
+                          <Select.Indicator />
+                        </Select.Trigger>
+                        <Select.Popover>
+                          <ListBox>
+                            <ListBox.Item id="all" textValue="ALL">
+                              全部 (TCP + UDP)
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                            <ListBox.Item id="tcp" textValue="TCP">
+                              仅 TCP
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                            <ListBox.Item id="udp" textValue="UDP">
+                              仅 UDP
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                          </ListBox>
+                        </Select.Popover>
+                      </Select>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs">进程表达式（支持分号分隔多个及 * 通配符）</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        className="flex-1"
+                        value={editingRule.pattern}
+                        onChange={(e) => setEditingRule({ ...editingRule, pattern: e.target.value })}
+                        placeholder="chrome.exe 或 C:\Program Files\...\app.exe"
+                      />
+                      <Button variant="secondary" onPress={() => void handlePickExe()}>
+                        <LuFolderOpen />
+                        选择程序
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between py-1">
+                    <Label className="text-sm">包含子进程（沿进程树继承）</Label>
+                    <Switch
+                      size="sm"
+                      aria-label="包含子进程"
+                      isSelected={editingRule.includeChildren}
+                      onChange={(v) => setEditingRule({ ...editingRule, includeChildren: v })}
+                    >
+                      <Switch.Content>
+                        <Switch.Control>
+                          <Switch.Thumb />
+                        </Switch.Control>
+                      </Switch.Content>
+                    </Switch>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs">分流动作</Label>
+                      <Select
+                        aria-label="分流动作"
+                        value={editingRule.action}
+                        onChange={(val) =>
+                          setEditingRule({
+                            ...editingRule,
+                            action:
+                              val === 'direct' || val === 'reject' ? val : 'proxy'
+                          })
+                        }
+                      >
+                        <Select.Trigger>
+                          <Select.Value>{actionLabelMap[editingRule.action]}</Select.Value>
+                          <Select.Indicator />
+                        </Select.Trigger>
+                        <Select.Popover>
+                          <ListBox>
+                            <ListBox.Item id="proxy" textValue="走代理端口">
+                              走代理端口
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                            <ListBox.Item id="direct" textValue="直连 (DIRECT)">
+                              直连 (DIRECT)
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                            <ListBox.Item id="reject" textValue="阻断 (REJECT)">
+                              阻断 (REJECT)
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                          </ListBox>
+                        </Select.Popover>
+                      </Select>
+                    </div>
+                    {editingRule.action === 'proxy' && (
+                      <div className="space-y-1">
+                        <Label className="text-xs">目标端口</Label>
+                        <Select
+                          aria-label="目标端口"
+                          value={String(editingRule.targetPort || primaryMixedPort)}
+                          onChange={(val) =>
+                            setEditingRule({
+                              ...editingRule,
+                              targetPort: parseInt(String(val), 10) || primaryMixedPort
+                            })
+                          }
+                        >
+                          <Select.Trigger>
+                            <Select.Value>
+                              {formatTargetPort(editingRule.targetPort)}
+                            </Select.Value>
+                            <Select.Indicator />
+                          </Select.Trigger>
+                          <Select.Popover>
+                            <ListBox>
+                              {portOptions.map((opt) => (
+                                <ListBox.Item
+                                  key={String(opt.port)}
+                                  id={String(opt.port)}
+                                  textValue={opt.label}
+                                >
+                                  {opt.label}
+                                  <ListBox.ItemIndicator />
+                                </ListBox.Item>
+                              ))}
+                            </ListBox>
+                          </Select.Popover>
+                        </Select>
+                      </div>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs">目标 IP / CIDR（可选，留空为全部）</Label>
+                      <Input
+                        value={editingRule.targetHosts || ''}
+                        onChange={(e) =>
+                          setEditingRule({ ...editingRule, targetHosts: e.target.value })
+                        }
+                        placeholder="如 1.1.1.1; 2606:4700::/32"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs">目标端口过滤（可选，留空为全部）</Label>
+                      <Input
+                        value={editingRule.targetPorts || ''}
+                        onChange={(e) =>
+                          setEditingRule({ ...editingRule, targetPorts: e.target.value })
+                        }
+                        placeholder="如 80; 443; 8000-9000"
+                      />
+                    </div>
+                  </div>
+                </Modal.Body>
+                <Modal.Footer>
+                  <Button variant="secondary" onPress={() => setEditingRule(null)}>
+                    取消
+                  </Button>
+                  <Button variant="primary" isDisabled={saving} onPress={() => void handleSaveRule()}>
+                    保存规则
+                  </Button>
+                </Modal.Footer>
+              </Modal.Dialog>
+            </Modal.Container>
+          </Modal.Backdrop>
+        </Modal>
+      )}
+    </BasePage>
+  )
+}
+
+export default ProcessDivert

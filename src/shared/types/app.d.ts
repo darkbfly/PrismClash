@@ -80,6 +80,10 @@ interface AppConfig {
   sysproxyCardStatus?: CardStatus
   tunCardStatus?: CardStatus
   gatewayCardStatus?: CardStatus
+  portInstanceCardStatus?: CardStatus
+  processDivertCardStatus?: CardStatus
+  portInstances?: PortInstanceConfig[]
+  processDivert?: ProcessDivertConfig
   githubToken?: string
   gistSyncEnabled?: boolean
   gistEncrypted?: boolean
@@ -212,4 +216,63 @@ interface SubStoreSub {
   displayName?: string
   icon?: string
   tag?: string[]
+}
+
+interface PortInstanceConfig {
+  id: string
+  name: string
+  enabled: boolean
+  port: number
+  listen?: string
+  profileId: string
+  overrideIds?: string[]
+  useProfileOverrides?: boolean
+}
+
+type InstanceRuntimeState = 'stopped' | 'starting' | 'running' | 'error'
+
+interface PortInstanceRuntime {
+  id: string
+  status: InstanceRuntimeState
+  pid?: number
+  port: number
+  listen: string
+  error?: string
+}
+
+type ProcessDivertMatchType = 'path' | 'name'
+type ProcessDivertAction = 'proxy' | 'direct' | 'reject'
+type ProcessDivertProtocol = 'all' | 'tcp' | 'udp'
+
+interface ProcessDivertRule {
+  id: string
+  enabled: boolean
+  name?: string
+  matchType: ProcessDivertMatchType
+  pattern: string
+  includeChildren: boolean
+  protocol?: ProcessDivertProtocol
+  action: ProcessDivertAction
+  targetPort?: number
+  targetHosts?: string
+  targetPorts?: string
+}
+
+interface ProcessDivertConfig {
+  enabled: boolean
+  bypassPrivateNetwork: boolean
+  rules: ProcessDivertRule[]
+}
+
+interface ProcessDivertStatus {
+  running: boolean
+  available: boolean
+  isAdmin: boolean
+  driverLoaded: boolean
+  sidecarPid?: number
+  tcpRelayPort?: number
+  tcpRelayPort6?: number
+  matchedPackets?: number
+  activeUdpSessions?: number
+  error?: string
 }

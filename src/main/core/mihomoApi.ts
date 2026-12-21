@@ -6,7 +6,7 @@ import { customTrayWindow, tray } from '../resolve/tray'
 import { calcTraffic } from '../utils/calc'
 import { getRuntimeConfig } from './factory'
 import { floatingWindow } from '../resolve/floatingWindow'
-import { mihomoIpcPath, serviceIpcPath } from '../utils/dirs'
+import { instanceIpcPath, mihomoIpcPath, serviceIpcPath } from '../utils/dirs'
 import { publishMihomoLog } from '../utils/log'
 import { createSignedServiceAxios, getServiceAuthHeaders } from '../service/api'
 
@@ -25,6 +25,34 @@ let connectionsRetry = 10
 let connectionsReconnectTimer: NodeJS.Timeout | null = null
 let axiosMode: 'direct' | 'service' | null = null
 const wsReconnectDelay = 1000
+const instanceAxiosMap = new Map<string, AxiosInstance>()
+
+function createPipeAxios(socketPath: string): AxiosInstance {
+  const client = axios.create({
+    baseURL: 'http://localhost',
+    socketPath,
+    timeout: 15000
+  })
+  client.interceptors.response.use(
+    (response) => response.data,
+    (error) => {
+      if (error.response && error.response.data) {
+        return Promise.reject(error.response.data)
+      }
+      return Promise.reject(error)
+    }
+  )
+  return client
+}
+
+export function getInstanceAxios(instanceId: string): AxiosInstance {
+  let client = instanceAxiosMap.get(instanceId)
+  if (!client) {
+    client = createPipeAxios(instanceIpcPath(instanceId))
+    instanceAxiosMap.set(instanceId, client)
+  }
+  return client
+}
 
 function isWebSocketActive(ws: WebSocket | null): boolean {
   return ws?.readyState === WebSocket.OPEN || ws?.readyState === WebSocket.CONNECTING
@@ -54,23 +82,7 @@ export const getAxios = async (force: boolean = false): Promise<AxiosInstance> =
   if (nextMode === 'service') {
     axiosIns = createSignedServiceAxios(currentBaseURL)
   } else {
-    axiosIns = axios.create({
-      baseURL: currentBaseURL,
-      socketPath: mihomoIpcPath(),
-      timeout: 15000
-    })
-
-    axiosIns.interceptors.response.use(
-      (response) => {
-        return response.data
-      },
-      (error) => {
-        if (error.response && error.response.data) {
-          return Promise.reject(error.response.data)
-        }
-        return Promise.reject(error)
-      }
-    )
+    axiosIns = createPipeAxios(mihomoIpcPath())
   }
   return axiosIns
 }

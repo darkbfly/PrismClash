@@ -1,7 +1,7 @@
 import { useLayoutEffect, type ReactNode } from 'react'
 import { Navigate } from 'react-router-dom'
 import { markInitialContentPartReady } from '@renderer/utils/startup'
-import { supportsGateway } from '@renderer/utils/init'
+import { supportsDivert, supportsGateway } from '@renderer/utils/init'
 import {
   Connections,
   DNS,
@@ -9,6 +9,8 @@ import {
   Mihomo,
   Gateway,
   Override,
+  PortInstances,
+  ProcessDivert,
   Profiles,
   Proxies,
   Resources,
@@ -37,6 +39,14 @@ const routes = [
   {
     path: '/gateway',
     element: startupRoute(supportsGateway ? <Gateway /> : <Navigate to="/proxies" replace />)
+  },
+  {
+    path: '/port-instances',
+    element: startupRoute(<PortInstances />)
+  },
+  {
+    path: '/process-divert',
+    element: startupRoute(supportsDivert ? <ProcessDivert /> : <Navigate to="/proxies" replace />)
   },
   {
     path: '/mihomo',

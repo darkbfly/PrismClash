@@ -101,6 +101,30 @@ export function serviceIpcPath(): string {
   return '/tmp/sparkle-service.sock'
 }
 
+function safeInstanceId(instanceId: string): string {
+  return instanceId.replace(/[^a-zA-Z0-9_-]/g, '_')
+}
+
+export function instancesRootDir(): string {
+  return path.join(dataDir(), 'instances')
+}
+
+export function instanceWorkDir(instanceId: string): string {
+  return path.join(instancesRootDir(), safeInstanceId(instanceId))
+}
+
+export function instanceWorkConfigPath(instanceId: string): string {
+  return path.join(instanceWorkDir(instanceId), 'config.yaml')
+}
+
+export function instanceIpcPath(instanceId: string): string {
+  const safeId = safeInstanceId(instanceId)
+  if (process.platform === 'win32') {
+    return `\\\\.\\pipe\\PrismClash\\mihomo-${safeId}`
+  }
+  return `/tmp/prismclash-mihomo-${safeId}.sock`
+}
+
 export function mihomoCoreDir(): string {
   if (systemCoreOnlyBuild) {
     return path.dirname(systemCorePath())

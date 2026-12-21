@@ -1,0 +1,345 @@
+import { ChildProcess, spawn } from 'child_process'
+import { createInterface } from 'readline'
+import crypto from 'crypto'
+import { existsSync } from 'fs'
+import path from 'path'
+import axios, { type AxiosInstance } from 'axios'
+import { isRunningAsAdmin } from '@uruhalushia/sparkle-native'
+import { mainWindow } from '..'
+import { getControledMihomoConfig, getPortInstances, getProcessDivertConfig, saveProcessDivertConfig } from '../config'
+import { getPrimaryCorePid } from '../core/manager'
+import { getRunningInstancePids, setInstanceRuntimeChangeListener } from '../core/instanceManager'
+import { stopChildProcess } from '../core/process-control'
+import { resourcesFilesDir } from '../utils/dirs'
+import { appendAppLog } from '../utils/log'
+import { showNotification } from '../utils/notification'
+
+interface SidecarRuntime {
+  child: ChildProcess
+  client: AxiosInstance
+  pid: number
+  token: string
+}
+
+let runtime: SidecarRuntime | null = null
+let opQueue: Promise<void> = Promise.resolve()
+let lastError: string | undefined
+
+function serializeDivertOp<T>(fn: () => Promise<T>): Promise<T> {
+  const run = opQueue.catch(() => {}).then(fn)
+  opQueue = run.then(
+    () => undefined,
+    () => undefined
+  )
+  return run
+}
+
+function divertBinaryPath(): string {
+  return path.join(resourcesFilesDir(), 'prismclash-divert.exe')
+}
+
+function checkIsAdmin(): boolean {
+  if (process.platform !== 'win32') return false
+  try {
+    return isRunningAsAdmin()
+  } catch {
+    return false
+  }
+}
+
+export function isDivertAvailable(): boolean {
+  return process.platform === 'win32' && existsSync(divertBinaryPath())
+}
+
+function emitStatus(status: ProcessDivertStatus): void {
+  try {
+    mainWindow?.webContents.send('processDivertStatusUpdated', status)
+  } catch {
+    // ignore
+  }
+}
+
+async function spawnSidecar(): Promise<SidecarRuntime> {
+  const binPath = divertBinaryPath()
+  if (!existsSync(binPath)) {
+    throw new Error(`未找到 WinDivert Sidecar：${binPath}`)
+  }
+
+  const token = crypto.randomBytes(24).toString('hex')
+  const child = spawn(
+    binPath,
+    ['--listen', '127.0.0.1:0', '--parent-pid', String(process.pid), '--token', token],
+    {
+      cwd: resourcesFilesDir(),
+      windowsHide: true
+    }
+  )
+
+  const ready = await new Promise<{ addr: string; pid: number }>((resolve, reject) => {
+    if (!child.stdout) {
+      reject(new Error('WinDivert Sidecar 标准输出不可用'))
+      return
+    }
+    const timer = setTimeout(() => {
+      reject(new Error('WinDivert Sidecar 启动超时'))
+    }, 8000)
+
+    const lines = createInterface({ input: child.stdout })
+    let stderrBuf = ''
+    child.stderr?.on('data', (chunk) => {
+      stderrBuf = `${stderrBuf}${chunk.toString()}`.slice(-2048)
+    })
+
+    const cleanup = (): void => {
+      clearTimeout(timer)
+      lines.close()
+    }
+
+    child.once('error', (err) => {
+      cleanup()
+      reject(err)
+    })
+
+    child.once('close', (code, signal) => {
+      cleanup()
+      reject(new Error(`WinDivert Sidecar 意外退出 (code=${code}, signal=${signal})${stderrBuf ? `\n${stderrBuf.trim()}` : ''}`))
+    })
+
+    lines.on('line', (line) => {
+      if (line.startsWith('READY ')) {
+        try {
+          const parsed = JSON.parse(line.slice(6)) as { addr: string; pid: number }
+          cleanup()
+          resolve(parsed)
+        } catch (err) {
+          cleanup()
+          reject(err)
+        }
+      }
+    })
+  })
+
+  const client = axios.create({
+    baseURL: `http://${ready.addr}`,
+    headers: { 'X-PrismClash-Token': token },
+    timeout: 5000
+  })
+
+  const sidecar: SidecarRuntime = {
+    child,
+    client,
+    pid: ready.pid,
+    token
+  }
+
+  child.stderr?.on('data', (chunk) => {
+    void appendAppLog(`[Divert]: ${chunk.toString()}`).catch(() => {})
+  })
+
+  child.once('close', () => {
+    if (runtime === sidecar) {
+      runtime = null
+      void getDivertStatus().then(emitStatus).catch(() => {})
+    }
+  })
+
+  runtime = sidecar
+  return sidecar
+}
+
+async function buildPayload(cfg: ProcessDivertConfig) {
+  const [mihomoCfg, instances] = await Promise.all([getControledMihomoConfig(), getPortInstances()])
+  const excludedPids = new Set<number>([process.pid])
+  const primaryPid = getPrimaryCorePid()
+  if (primaryPid) excludedPids.add(primaryPid)
+  for (const pid of getRunningInstancePids()) {
+    excludedPids.add(pid)
+  }
+
+  const excludedPorts = new Set<number>()
+  for (const key of ['mixed-port', 'port', 'socks-port', 'redir-port', 'tproxy-port'] as const) {
+    const p = mihomoCfg[key]
+    if (typeof p === 'number' && p > 0 && p <= 65535) {
+      excludedPorts.add(p)
+    }
+  }
+  for (const inst of instances) {
+    if (inst.enabled && inst.port > 0) {
+      excludedPorts.add(inst.port)
+    }
+  }
+
+  const defaultPort = mihomoCfg['mixed-port'] || 7890
+  const rules = cfg.rules.map((r) => ({
+    ...r,
+    targetPort: r.action === 'proxy' ? (r.targetPort || defaultPort) : undefined
+  }))
+
+  return {
+    enabled: cfg.enabled,
+    bypassPrivateNetwork: cfg.bypassPrivateNetwork,
+    excludedPids: Array.from(excludedPids),
+    excludedPorts: Array.from(excludedPorts),
+    rules
+  }
+}
+
+async function stopSidecarInternal(): Promise<void> {
+  const cur = runtime
+  runtime = null
+  if (!cur) return
+
+  try {
+    await cur.client.post('/shutdown', undefined, { timeout: 1500 })
+  } catch {
+    // ignore
+  }
+  await stopChildProcess(cur.child)
+}
+
+export async function getDivertStatus(): Promise<ProcessDivertStatus> {
+  const available = isDivertAvailable()
+  const isAdmin = checkIsAdmin()
+
+  if (!available) {
+    return {
+      running: false,
+      available: false,
+      isAdmin,
+      driverLoaded: false,
+      error: process.platform === 'win32' ? '未找到 prismclash-divert.exe' : '仅支持 Windows 平台'
+    }
+  }
+
+  if (!runtime) {
+    return {
+      running: false,
+      available: true,
+      isAdmin,
+      driverLoaded: false,
+      error: lastError
+    }
+  }
+
+  try {
+    const { data } = await runtime.client.get<{
+      running: boolean
+      driverLoaded: boolean
+      sidecarPid: number
+      tcpRelayPort?: number
+      tcpRelayPort6?: number
+      matchedPackets?: number
+      activeUdpSessions?: number
+      error?: string
+    }>('/status')
+    return {
+      running: Boolean(data.running),
+      available: true,
+      isAdmin,
+      driverLoaded: Boolean(data.driverLoaded),
+      sidecarPid: data.sidecarPid,
+      tcpRelayPort: data.tcpRelayPort,
+      tcpRelayPort6: data.tcpRelayPort6,
+      matchedPackets: data.matchedPackets ?? 0,
+      activeUdpSessions: data.activeUdpSessions ?? 0,
+      error: data.error || lastError
+    }
+  } catch (error) {
+    return {
+      running: false,
+      available: true,
+      isAdmin,
+      driverLoaded: false,
+      error: error instanceof Error ? error.message : String(error)
+    }
+  }
+}
+
+export async function syncDivertFromConfig(): Promise<ProcessDivertStatus> {
+  return await serializeDivertOp(async () => {
+    if (process.platform !== 'win32') {
+      return await getDivertStatus()
+    }
+
+    const [cfg, mihomoCfg] = await Promise.all([
+      getProcessDivertConfig(),
+      getControledMihomoConfig()
+    ])
+
+    if (!cfg.enabled) {
+      lastError = undefined
+      await stopSidecarInternal()
+      const status = await getDivertStatus()
+      emitStatus(status)
+      return status
+    }
+
+    if (mihomoCfg.tun?.enable) {
+      lastError = '虚拟网卡 (Tun) 已开启，已自动暂停 WinDivert 进程分流以避免环路'
+      await stopSidecarInternal()
+      const updated = await saveProcessDivertConfig({ ...cfg, enabled: false })
+      void updated
+      void showNotification({
+        title: 'WinDivert 进程分流已关闭',
+        body: lastError,
+        variant: 'warning'
+      })
+      mainWindow?.webContents.send('appConfigUpdated')
+      const status = await getDivertStatus()
+      emitStatus(status)
+      return status
+    }
+
+    if (!checkIsAdmin()) {
+      const msg = '需要管理员权限才能加载 WinDivert 驱动，请以管理员身份运行 PrismClash'
+      lastError = msg
+      await stopSidecarInternal()
+      throw new Error(msg)
+    }
+
+    try {
+      if (!runtime) {
+        await spawnSidecar()
+      }
+      const payload = await buildPayload(cfg)
+      await runtime!.client.post('/config', payload)
+      lastError = undefined
+      const status = await getDivertStatus()
+      emitStatus(status)
+      return status
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error)
+      await stopSidecarInternal()
+      const status = await getDivertStatus()
+      emitStatus(status)
+      throw error
+    }
+  })
+}
+
+export async function setDivertEnabled(enabled: boolean): Promise<ProcessDivertStatus> {
+  const [cfg, mihomoCfg] = await Promise.all([
+    getProcessDivertConfig(),
+    getControledMihomoConfig()
+  ])
+  if (enabled && mihomoCfg.tun?.enable) {
+    throw new Error('虚拟网卡 (Tun) 当前处于开启状态，请先关闭 Tun 再启用 WinDivert 进程分流')
+  }
+  await saveProcessDivertConfig({ ...cfg, enabled })
+  return await syncDivertFromConfig()
+}
+
+export async function stopDivert(): Promise<void> {
+  await serializeDivertOp(async () => {
+    await stopSidecarInternal()
+    emitStatus(await getDivertStatus())
+  })
+}
+
+export function initDivertWatchers(): void {
+  setInstanceRuntimeChangeListener(() => {
+    if (runtime) {
+      void syncDivertFromConfig().catch(() => {})
+    }
+  })
+}

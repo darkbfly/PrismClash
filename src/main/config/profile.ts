@@ -4,6 +4,7 @@ import { addProfileUpdater, delProfileUpdater } from '../core/profileUpdater'
 import { readFile, writeFile, rm, mkdir } from 'fs/promises'
 import { fileToStr } from '@uruhalushia/sparkle-native'
 import { restartCore } from '../core/manager'
+import { reloadInstancesForProfile } from '../core/instanceManager'
 import { getAppConfig } from './app'
 import { existsSync } from 'fs'
 import axios, { AxiosResponse } from 'axios'
@@ -93,6 +94,7 @@ export async function updateProfileItem(item: ProfileItem): Promise<void> {
   if (profileContent !== undefined) {
     await writeProfileContent(item.id, profileContent, item, false)
   }
+  void reloadInstancesForProfile(item.id).catch(() => {})
 }
 
 export async function addProfileItem(item: Partial<ProfileItem>): Promise<void> {
@@ -371,6 +373,7 @@ async function writeProfileContent(
 
   await writeFile(profilePath(id), data, 'utf-8')
   if (shouldRestartCurrent && current === id) await restartCore()
+  void reloadInstancesForProfile(id).catch(() => {})
 }
 
 export async function getProfile(id: string | undefined): Promise<MihomoConfig> {

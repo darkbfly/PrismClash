@@ -42,6 +42,8 @@ export const defaultConfig: AppConfig = {
     'tun',
     'dns',
     'sniff',
+    'portInstance',
+    'processDivert',
     'proxy',
     'connection',
     'profile',
@@ -52,6 +54,14 @@ export const defaultConfig: AppConfig = {
     'log',
     'substore'
   ],
+  portInstanceCardStatus: 'col-span-1',
+  processDivertCardStatus: 'col-span-1',
+  portInstances: [],
+  processDivert: {
+    enabled: false,
+    bypassPrivateNetwork: true,
+    rules: []
+  },
   siderWidth: 250,
   sysProxy: { enable: false, mode: 'manual', guard: false, guardNotify: false },
   disableLoopbackDetector: false,

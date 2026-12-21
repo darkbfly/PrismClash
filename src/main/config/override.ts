@@ -8,6 +8,7 @@ import http from 'http'
 import tls from 'tls'
 import { parseYaml, stringifyYaml } from '../utils/yaml'
 import { getCertFingerprint } from './profile'
+import { reloadInstancesForOverride } from '../core/instanceManager'
 
 let overrideConfig: OverrideConfig // override.yaml
 
@@ -38,6 +39,7 @@ export async function updateOverrideItem(item: OverrideItem): Promise<void> {
   }
   config.items[index] = item
   await setOverrideConfig(config)
+  void reloadInstancesForOverride(item.id).catch(() => {})
 }
 
 export async function addOverrideItem(item: Partial<OverrideItem>): Promise<void> {
@@ -174,4 +176,5 @@ export async function getOverride(id: string, ext: 'js' | 'yaml' | 'log'): Promi
 
 export async function setOverride(id: string, ext: 'js' | 'yaml', content: string): Promise<void> {
   await writeFile(overridePath(id, ext), content, 'utf-8')
+  void reloadInstancesForOverride(id).catch(() => {})
 }

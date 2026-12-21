@@ -16,8 +16,10 @@ import DNSCard from './dns-card'
 import LogCard from './log-card'
 import MihomoCoreCard from './mihomo-core-card'
 import GatewayCard from './gateway-card'
-import { supportsGateway } from '@renderer/utils/init'
+import { supportsDivert, supportsGateway } from '@renderer/utils/init'
 import OverrideCard from './override-card'
+import PortInstanceCard from './port-instance-card'
+import ProcessDivertCard from './process-divert-card'
 import ProfileCard from './profile-card'
 import ProxyCard from './proxy-card'
 import ResourceCard from './resource-card'
@@ -48,6 +50,8 @@ const defaultSiderOrder = [
   'tun',
   'dns',
   'sniff',
+  'portInstance',
+  'processDivert',
   'proxy',
   'connection',
   'profile',
@@ -62,6 +66,8 @@ const defaultSiderOrder = [
 const siderCardRouteMap = {
   'sysproxy-card': '/sysproxy',
   'tun-card': '/tun',
+  'port-instance-card': '/port-instances',
+  'process-divert-card': '/process-divert',
   'profile-card': '/profiles',
   'proxy-card': '/proxies',
   'mihomo-core-card': '/mihomo',
@@ -83,6 +89,8 @@ const siderCardSelector = Object.keys(siderCardRouteMap)
 const componentMap = {
   sysproxy: SysproxySwitcher,
   tun: TunSwitcher,
+  portInstance: PortInstanceCard,
+  processDivert: ProcessDivertCard,
   profile: ProfileCard,
   proxy: ProxyCard,
   mihomo: MihomoCoreCard,
@@ -108,10 +116,26 @@ export default function SiderCards({
 }: Props): React.JSX.Element {
   const { appConfig, patchAppConfig } = useAppConfig()
   const siderOrder = useMemo(() => {
-    const saved = appConfig?.siderOrder ?? defaultSiderOrder
-    return supportsGateway && !saved.includes('gateway')
-      ? [...saved, 'gateway']
-      : saved.filter((key) => key !== 'gateway' || supportsGateway)
+    const base = [...(appConfig?.siderOrder ?? defaultSiderOrder)]
+    const insertBeforeProxy = (key: string): void => {
+      if (base.includes(key)) return
+      const proxyIndex = base.indexOf('proxy')
+      if (proxyIndex >= 0) {
+        base.splice(proxyIndex, 0, key)
+      } else {
+        base.push(key)
+      }
+    }
+    insertBeforeProxy('portInstance')
+    if (supportsDivert) {
+      insertBeforeProxy('processDivert')
+    }
+    if (supportsGateway && !base.includes('gateway')) {
+      base.push('gateway')
+    }
+    return base.filter(
+      (key) => (key !== 'gateway' || supportsGateway) && (key !== 'processDivert' || supportsDivert)
+    )
   }, [appConfig?.siderOrder])
   const [order, setOrder] = useState(siderOrder)
   const gridRef = useRef<HTMLDivElement>(null)

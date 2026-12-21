@@ -30,3 +30,9 @@ export {
   setOverride,
   updateOverrideItem
 } from './override'
+export {
+  getPortInstances,
+  savePortInstances,
+  getProcessDivertConfig,
+  saveProcessDivertConfig
+} from './portInstance'

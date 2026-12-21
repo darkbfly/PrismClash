@@ -681,4 +681,114 @@ async function alert<T>(msg: T): Promise<void> {
   return await window.electron.ipcRenderer.invoke('alert', msgStr)
 }
 
+export async function getPortInstances(): Promise<PortInstanceConfig[]> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getPortInstances'))
+}
+
+export async function savePortInstances(
+  instances: PortInstanceConfig[]
+): Promise<PortInstanceConfig[]> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('savePortInstances', instances))
+}
+
+export async function listInstanceStatuses(): Promise<PortInstanceRuntime[]> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('listInstanceStatuses'))
+}
+
+export async function startPortInstance(id: string): Promise<void> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('startPortInstance', id))
+}
+
+export async function stopPortInstance(id: string): Promise<void> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('stopPortInstance', id))
+}
+
+export async function restartPortInstance(id: string): Promise<void> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('restartPortInstance', id))
+}
+
+export async function getPortInstanceLogs(id: string): Promise<string[]> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getPortInstanceLogs', id))
+}
+
+export async function instanceGroups(id: string): Promise<ControllerMixedGroup[]> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('instanceGroups', id))
+}
+
+export async function instanceChangeProxy(
+  id: string,
+  group: string,
+  proxy: string
+): Promise<ControllerProxiesDetail> {
+  return ipcErrorWrapper(
+    await window.electron.ipcRenderer.invoke('instanceChangeProxy', id, group, proxy)
+  )
+}
+
+export async function instanceUnfixedProxy(
+  id: string,
+  group: string
+): Promise<ControllerProxiesDetail> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('instanceUnfixedProxy', id, group))
+}
+
+export async function instanceProxyDelay(
+  id: string,
+  proxy: string,
+  url?: string,
+  provider?: string
+): Promise<ControllerProxiesDelay> {
+  return ipcErrorWrapper(
+    await window.electron.ipcRenderer.invoke('instanceProxyDelay', id, proxy, url, provider)
+  )
+}
+
+export async function instanceGroupDelay(
+  id: string,
+  group: string,
+  url?: string
+): Promise<ControllerGroupDelay> {
+  return ipcErrorWrapper(
+    await window.electron.ipcRenderer.invoke('instanceGroupDelay', id, group, url)
+  )
+}
+
+export async function instanceConnections(id: string): Promise<ControllerConnections> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('instanceConnections', id))
+}
+
+export async function instanceCloseConnections(id: string, name?: string): Promise<void> {
+  return ipcErrorWrapper(
+    await window.electron.ipcRenderer.invoke('instanceCloseConnections', id, name)
+  )
+}
+
+export async function instanceUpdateProxyProviders(id: string, name: string): Promise<void> {
+  return ipcErrorWrapper(
+    await window.electron.ipcRenderer.invoke('instanceUpdateProxyProviders', id, name)
+  )
+}
+
+export async function getProcessDivertConfig(): Promise<ProcessDivertConfig> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getProcessDivertConfig'))
+}
+
+export async function saveProcessDivertConfig(
+  config: ProcessDivertConfig
+): Promise<ProcessDivertConfig> {
+  return ipcErrorWrapper(
+    await window.electron.ipcRenderer.invoke('saveProcessDivertConfig', config)
+  )
+}
+
+export async function setProcessDivertEnabled(enabled: boolean): Promise<ProcessDivertStatus> {
+  return ipcErrorWrapper(
+    await window.electron.ipcRenderer.invoke('setProcessDivertEnabled', enabled)
+  )
+}
+
+export async function getProcessDivertStatus(): Promise<ProcessDivertStatus> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getProcessDivertStatus'))
+}
+
 window.alert = alert

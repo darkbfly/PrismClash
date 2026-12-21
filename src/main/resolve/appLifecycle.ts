@@ -1,5 +1,7 @@
 import { app, ipcMain, powerMonitor, type BrowserWindow, type IpcMainEvent } from 'electron'
 import { stopCore } from '../core/manager'
+import { stopAllInstances } from '../core/instanceManager'
+import { stopDivert } from '../sys/divert'
 import { stopNetworkDetection } from '../core/network'
 import { disableSysProxySync, triggerSysProxy } from '../sys/sysproxy'
 import { appendAppLog } from '../utils/log'
@@ -76,6 +78,20 @@ async function cleanupBeforeExit(useRegistry: boolean): Promise<void> {
         await triggerSysProxy(false, false, useRegistry)
       } catch (error) {
         await appendAppLog(`[App]: disable sysproxy before exit failed after fallback, ${error}\n`)
+      }
+    })(),
+    (async (): Promise<void> => {
+      try {
+        await stopDivert()
+      } catch (error) {
+        await appendAppLog(`[App]: stop divert before exit failed, ${error}\n`)
+      }
+    })(),
+    (async (): Promise<void> => {
+      try {
+        await stopAllInstances()
+      } catch (error) {
+        await appendAppLog(`[App]: stop instances before exit failed, ${error}\n`)
       }
     })(),
     (async (): Promise<void> => {

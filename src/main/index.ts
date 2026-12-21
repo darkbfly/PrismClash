@@ -3,6 +3,8 @@ import { registerIpcMainHandlers } from './utils/ipc'
 import { app, shell, BrowserWindow, Menu, type IpcMainEvent } from 'electron'
 import { getAppConfig } from './config'
 import { quitWithoutCore, startCore, stopCore } from './core/manager'
+import { syncAllInstances } from './core/instanceManager'
+import { initDivertWatchers, syncDivertFromConfig } from './sys/divert'
 import { stopNetworkDetection } from './core/network'
 import { disableSysProxySync, triggerSysProxy } from './sys/sysproxy'
 import icon from '../../resources/icon.png?asset'
@@ -204,6 +206,10 @@ app.whenReady().then(async () => {
         await initProfileUpdater()
       })
       coreStarted = true
+      initDivertWatchers()
+      void syncAllInstances()
+        .then(() => syncDivertFromConfig())
+        .catch(() => {})
     } catch (e) {
       void showNotification({ title: '内核启动出错', body: `${e}`, variant: 'danger' })
     }

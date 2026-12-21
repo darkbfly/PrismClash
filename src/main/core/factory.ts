@@ -9,13 +9,16 @@ import {
   getAppConfig
 } from '../config'
 import {
+  instanceWorkConfigPath,
+  instanceWorkDir,
   mihomoProfileWorkDir,
   mihomoWorkConfigPath,
   mihomoWorkDir,
-  overridePath
+  overridePath,
+  resourcesFilesDir
 } from '../utils/dirs'
 import { parseYaml, stringifyYaml } from '../utils/yaml'
-import { copyFile, mkdir, readdir, writeFile } from 'fs/promises'
+import { copyFile, link, mkdir, readdir, writeFile } from 'fs/promises'
 import { deepMerge } from '../utils/merge'
 import vm from 'vm'
 import { existsSync, writeFileSync } from 'fs'
@@ -296,35 +299,46 @@ function cleanProxyConfigs(profile: MihomoConfig): void {
   })
 }
 
-async function prepareProfileWorkDir(current: string | undefined): Promise<void> {
-  const targetDir = mihomoProfileWorkDir(current)
+async function copyOrLinkFile(sourcePath: string, targetPath: string, preferLink: boolean): Promise<void> {
+  if (existsSync(targetPath) || !existsSync(sourcePath)) return
+  if (preferLink) {
+    try {
+      await link(sourcePath, targetPath)
+      return
+    } catch {
+      // Fall back to copy when hardlink across volumes or permissions fails.
+    }
+  }
+  await copyFile(sourcePath, targetPath)
+}
+
+async function prepareWorkDirFiles(targetDir: string, preferLink = false): Promise<void> {
   const sourceDir = mihomoWorkDir()
   if (!existsSync(targetDir)) {
     await mkdir(targetDir, { recursive: true })
   }
-  const copy = async (file: string): Promise<void> => {
-    const targetPath = path.join(targetDir, file)
-    const sourcePath = path.join(sourceDir, file)
-    if (!existsSync(targetPath) && existsSync(sourcePath)) {
-      await copyFile(sourcePath, targetPath)
-    }
-  }
-  const files = await readdir(sourceDir, { withFileTypes: true })
+  const files = await readdir(sourceDir, { withFileTypes: true }).catch(() => [])
   await Promise.all(
     files
-      .filter((file) => file.isFile() && /(?:db|dat)$/i.test(file.name))
-      .map((file) => copy(file.name))
+      .filter((file) => file.isFile() && /\.(?:db|dat|mmdb|7z)$/i.test(file.name))
+      .map((file) =>
+        copyOrLinkFile(path.join(sourceDir, file.name), path.join(targetDir, file.name), preferLink)
+      )
+  )
+  const fallbackNames = ['country.mmdb', 'geoip.metadb', 'geoip.dat', 'geosite.dat', 'ASN.mmdb', 'BundleMRS.7z']
+  await Promise.all(
+    fallbackNames.map((name) =>
+      copyOrLinkFile(path.join(resourcesFilesDir(), name), path.join(targetDir, name), false)
+    )
   )
 }
 
-async function overrideProfile(
-  current: string | undefined,
-  profile: MihomoConfig
-): Promise<MihomoConfig> {
-  const { items = [] } = (await getOverrideConfig()) || {}
-  const globalOverride = items.filter((item) => item.global).map((item) => item.id)
-  const { override = [] } = (await getProfileItem(current)) || {}
-  for (const ov of new Set(globalOverride.concat(override))) {
+async function prepareProfileWorkDir(current: string | undefined): Promise<void> {
+  await prepareWorkDirFiles(mihomoProfileWorkDir(current), false)
+}
+
+async function applyOverrideIds(profile: MihomoConfig, overrideIds: Iterable<string>): Promise<MihomoConfig> {
+  for (const ov of new Set(overrideIds)) {
     const item = await getOverrideItem(ov)
     const content = await getOverride(ov, item?.ext || 'js')
     switch (item?.ext) {
@@ -339,6 +353,96 @@ async function overrideProfile(
       }
     }
   }
+  return profile
+}
+
+async function overrideProfile(
+  current: string | undefined,
+  profile: MihomoConfig
+): Promise<MihomoConfig> {
+  const { items = [] } = (await getOverrideConfig()) || {}
+  const globalOverride = items.filter((item) => item.global).map((item) => item.id)
+  const { override = [] } = (await getProfileItem(current)) || {}
+  return await applyOverrideIds(profile, globalOverride.concat(override))
+}
+
+export async function generateProfileForInstance(
+  instance: PortInstanceConfig
+): Promise<MihomoConfig> {
+  const [appConfig, controledMihomoConfig, overrideConfig, profileItem] = await Promise.all([
+    getAppConfig(),
+    getControledMihomoConfig(),
+    getOverrideConfig(),
+    getProfileItem(instance.profileId)
+  ])
+  const { controlDns = true, controlSniff = true } = appConfig
+  const rawStr = await getProfileStr(instance.profileId)
+  let baseProfile = parseYaml<MihomoConfig>(rawStr)
+  if (!baseProfile || typeof baseProfile !== 'object') {
+    baseProfile = {} as MihomoConfig
+  }
+
+  const overrideIds: string[] = []
+  if (instance.useProfileOverrides !== false) {
+    const globalIds = (overrideConfig?.items || [])
+      .filter((item) => item.global)
+      .map((item) => item.id)
+    overrideIds.push(...globalIds, ...(profileItem?.override || []))
+  }
+  if (instance.overrideIds?.length) {
+    overrideIds.push(...instance.overrideIds)
+  }
+
+  const overriddenProfile = await applyOverrideIds(baseProfile, overrideIds)
+  const configToMerge = JSON.parse(JSON.stringify(controledMihomoConfig)) as Partial<MihomoConfig>
+  if (!controlDns) {
+    delete configToMerge.dns
+    delete configToMerge.hosts
+  }
+  if (!controlSniff) {
+    delete configToMerge.sniffer
+  }
+
+  const profile = deepMerge(
+    JSON.parse(JSON.stringify(overriddenProfile)) as MihomoConfig,
+    configToMerge
+  )
+
+  if (controlDns && profile.dns) {
+    profile.dns['proxy-server-nameserver-policy'] =
+      configToMerge.dns?.['proxy-server-nameserver-policy'] ?? {}
+  }
+
+  const listen = instance.listen?.trim() || '127.0.0.1'
+  const allowLan = listen === '0.0.0.0' || listen === '::' || listen === '*'
+  profile['mixed-port'] = instance.port
+  profile['bind-address'] = listen
+  profile['allow-lan'] = allowLan
+  profile.tun = { enable: false } as MihomoTunConfig
+
+  const partialProfile = profile as Partial<MihomoConfig> & Record<string, unknown>
+  delete partialProfile.port
+  delete partialProfile['socks-port']
+  delete partialProfile['redir-port']
+  delete partialProfile['tproxy-port']
+  delete partialProfile['external-controller']
+  delete partialProfile['external-controller-pipe']
+  delete partialProfile['external-controller-unix']
+  delete partialProfile['external-ui']
+  delete partialProfile['external-ui-url']
+  delete partialProfile['external-controller-cors']
+  delete partialProfile.secret
+  if (partialProfile.dns && typeof partialProfile.dns === 'object') {
+    delete (partialProfile.dns as Record<string, unknown>).listen
+  }
+  partialProfile.profile = {
+    'store-selected': true,
+    'store-fake-ip': false
+  }
+
+  await cleanProfile(profile, controlDns, controlSniff)
+  await prepareWorkDirFiles(instanceWorkDir(instance.id), true)
+  await writeFile(instanceWorkConfigPath(instance.id), stringifyYaml(profile), 'utf-8')
   return profile
 }
 

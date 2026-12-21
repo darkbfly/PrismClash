@@ -46,6 +46,8 @@ import {
 } from '../utils/notification'
 import { createCoreHookWaiter, createCoreStartupHook } from './startupHook'
 import { stopChildProcess } from './process-control'
+import { stopAllInstances } from './instanceManager'
+import { stopDivert, syncDivertFromConfig } from '../sys/divert'
 import { recoverDNS, setPublicDNS, startNetworkDetectionController } from './network'
 import { checkProfile } from './profile-check'
 import {
@@ -75,6 +77,14 @@ const directCoreState = {
   child: undefined as ChildProcess | undefined,
   retry: 10,
   logLineBuffer: ''
+}
+
+export function getPrimaryCorePid(): number | undefined {
+  const child = directCoreState.child
+  if (child?.pid && child.exitCode === null && child.signalCode === null) {
+    return child.pid
+  }
+  return undefined
 }
 
 const serviceCoreRuntime = createServiceCoreRuntime({
@@ -256,6 +266,7 @@ async function completeCoreInitialization(
 
   await Promise.all(tasks)
   setMihomoLogSource('ws')
+  void syncDivertFromConfig().catch(() => {})
 }
 
 async function waitForMihomoReady(): Promise<void> {
@@ -830,6 +841,8 @@ export async function keepCoreAlive(): Promise<void> {
 }
 
 export async function quitWithoutCore(): Promise<void> {
+  await stopDivert().catch(() => {})
+  await stopAllInstances().catch(() => {})
   await keepCoreAlive()
   await startMonitor(true)
   emitWebhook('application', 'app.quit', { keepCore: true })
