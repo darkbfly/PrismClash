@@ -20,6 +20,7 @@ type Manager struct {
 	excludedPID map[uint32]struct{}
 	excludedPrt map[uint16]struct{}
 	tracker     *ProcTracker
+	traffic     *RuleTrafficTracker
 	tcpRelay    *TCPRelay
 	udpRelay    *UDPRelay
 	dll         *WinDivertDLL
@@ -31,12 +32,14 @@ type Manager struct {
 }
 
 func NewManager() *Manager {
+	traffic := NewRuleTrafficTracker()
 	return &Manager{
 		excludedPID: make(map[uint32]struct{}),
 		excludedPrt: make(map[uint16]struct{}),
 		tracker:     NewProcTracker(),
-		tcpRelay:    NewTCPRelay(),
-		udpRelay:    NewUDPRelay(),
+		traffic:     traffic,
+		tcpRelay:    NewTCPRelay(traffic.Add),
+		udpRelay:    NewUDPRelay(traffic.Add),
 		selfPID:     uint32(os.Getpid()),
 	}
 }
@@ -142,6 +145,7 @@ func (m *Manager) Stop() {
 	}
 	m.udpRelay.Stop()
 	m.tcpRelay.Stop()
+	m.traffic.Reset()
 	log.Println("[divert] stopped")
 }
 
@@ -161,6 +165,7 @@ func (m *Manager) Status() StatusReport {
 		TCPRelayPort6:     p6,
 		MatchedPackets:    m.matchedPkts.Load(),
 		ActiveUDPSessions: m.udpRelay.SessionCount(),
+		RuleStats:         m.traffic.Snapshot(),
 		Error:             errStr,
 	}
 }
@@ -216,9 +221,12 @@ func (m *Manager) packetLoop(dll *WinDivertDLL, h windows.Handle, relay4, relay6
 			if entry, ok := m.tcpRelay.GetNAT(isV6, v.DstPort); ok {
 				RewriteEndpoints(pkt, v, entry.OrigDstIP, entry.SrcIP, entry.OrigDstPort, entry.SrcPort)
 			}
+			addr.SetOutbound(false)
 			addr.SetIPv6(isV6)
 			addr.SetChecksumFlags(false, false, false)
-			_, _ = dll.Send(h, pkt, &addr)
+			if _, sendErr := dll.Send(h, pkt, &addr); sendErr != nil {
+				log.Printf("[divert] tcp inbound send failed (ipv6=%v dstPort=%d): %v", isV6, v.DstPort, sendErr)
+			}
 			continue
 		}
 
@@ -243,7 +251,7 @@ func (m *Manager) packetLoop(dll *WinDivertDLL, h windows.Handle, relay4, relay6
 			protoName = "udp"
 		}
 
-		pid, ok := m.tracker.ResolvePIDByPort(protoName, isV6, v.SrcPort)
+		pid, ok := m.tracker.ResolvePIDByEndpoint(protoName, isV6, v.SrcIP, v.DstIP, v.SrcPort, v.DstPort)
 		if !ok || pid == 0 {
 			_, _ = dll.Send(h, pkt, &addr)
 			continue
@@ -281,20 +289,30 @@ func (m *Manager) packetLoop(dll *WinDivertDLL, h windows.Handle, relay4, relay6
 			if isV6 {
 				targetRelayPort = relay6
 			}
-			m.tcpRelay.PutNAT(isV6, v.SrcPort, TCPNatEntry{
+			entry := TCPNatEntry{
+				RuleID:      rule.ID,
 				SrcIP:       v.SrcIP,
 				SrcPort:     v.SrcPort,
 				OrigDstIP:   v.DstIP,
 				OrigDstPort: v.DstPort,
 				TargetPort:  targetPort,
-			})
+			}
+			// 仅纯 SYN 包强制创建新连接映射，其余包保留已有 ConnID（不存在时自动补写）
+			isPureSYN := (v.TCPFlags&0x02) != 0 && (v.TCPFlags&0x10) == 0
+			if isPureSYN {
+				m.tcpRelay.PutNATForce(isV6, v.SrcPort, entry)
+			} else {
+				m.tcpRelay.PutNAT(isV6, v.SrcPort, entry)
+			}
 			RewriteEndpoints(pkt, v, v.SrcIP, v.SrcIP, v.SrcPort, targetRelayPort)
 			addr.SetOutbound(false)
 			addr.SetIPv6(isV6)
 			addr.SetChecksumFlags(false, false, false)
-			_, _ = dll.Send(h, pkt, &addr)
+			if _, sendErr := dll.Send(h, pkt, &addr); sendErr != nil {
+				log.Printf("[divert] tcp outbound redirect send failed (ipv6=%v pid=%d dst=%v:%d): %v", isV6, pid, v.DstIP, v.DstPort, sendErr)
+			}
 		case ipProtoUDP:
-			if err := m.udpRelay.Forward(isV6, pid, v.SrcIP, v.SrcPort, v.DstIP, v.DstPort, targetPort, addr.Data, v.Payload); err != nil {
+			if err := m.udpRelay.Forward(rule.ID, isV6, pid, v.SrcIP, v.SrcPort, v.DstIP, v.DstPort, targetPort, addr.Data, v.Payload); err != nil {
 				log.Printf("[divert] udp forward pid=%d ipv6=%v failed: %v", pid, isV6, err)
 			}
 		}

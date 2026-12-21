@@ -349,21 +349,26 @@ func queryProcessPath(pid uint32) string {
 
 // ResolvePIDByPort 根据传输层协议、IP 族及本地源端口查询所属 PID。
 func (t *ProcTracker) ResolvePIDByPort(protocol string, isIPv6 bool, srcPort uint16) (uint32, bool) {
+	return t.ResolvePIDByEndpoint(protocol, isIPv6, nil, nil, srcPort, 0)
+}
+
+// ResolvePIDByEndpoint 根据五元组（优先精确匹配，其次源端口回退）查询所属 PID。
+func (t *ProcTracker) ResolvePIDByEndpoint(protocol string, isIPv6 bool, srcIP, dstIP net.IP, srcPort, dstPort uint16) (uint32, bool) {
 	af := uint32(afInet)
 	if isIPv6 {
 		af = afInet6
 	}
 	switch strings.ToLower(protocol) {
 	case "tcp":
-		return resolveTCPPID(af, srcPort)
+		return resolveTCPPID(af, srcIP, dstIP, srcPort, dstPort)
 	case "udp":
-		return resolveUDPPID(af, srcPort)
+		return resolveUDPPID(af, srcIP, srcPort)
 	default:
 		return 0, false
 	}
 }
 
-func resolveTCPPID(af uint32, srcPort uint16) (uint32, bool) {
+func resolveTCPPID(af uint32, srcIP, dstIP net.IP, srcPort, dstPort uint16) (uint32, bool) {
 	var size uint32
 	r1, _, _ := procGetExtendedTcpTable.Call(0, uintptr(unsafe.Pointer(&size)), 0, uintptr(af), tcpTableOwnerPIDAll, 0)
 	if r1 != uintptr(syscall.ERROR_INSUFFICIENT_BUFFER) && size == 0 {
@@ -378,8 +383,12 @@ func resolveTCPPID(af uint32, srcPort uint16) (uint32, bool) {
 
 	count := binary.LittleEndian.Uint32(buf[:4])
 	offset := uintptr(4)
+	var fallbackPortPID uint32
+	var fallbackRemotePID uint32
 
 	if af == afInet6 {
+		src16 := srcIP.To16()
+		dst16 := dstIP.To16()
 		rowSize := unsafe.Sizeof(mibTCP6RowOwnerPID{})
 		for i := uint32(0); i < count; i++ {
 			if offset+rowSize > uintptr(len(buf)) {
@@ -387,13 +396,31 @@ func resolveTCPPID(af uint32, srcPort uint16) (uint32, bool) {
 			}
 			row := (*mibTCP6RowOwnerPID)(unsafe.Pointer(&buf[offset]))
 			if ntohsUint32(row.LocalPort) == srcPort {
-				return row.OwningPID, true
+				if dstPort != 0 && ntohsUint32(row.RemotePort) == dstPort && dst16 != nil && net.IP(row.RemoteAddr[:]).Equal(dst16) {
+					if src16 != nil && net.IP(row.LocalAddr[:]).Equal(src16) {
+						return row.OwningPID, true
+					}
+					if fallbackRemotePID == 0 {
+						fallbackRemotePID = row.OwningPID
+					}
+				}
+				if fallbackPortPID == 0 {
+					fallbackPortPID = row.OwningPID
+				}
 			}
 			offset += rowSize
+		}
+		if fallbackRemotePID != 0 {
+			return fallbackRemotePID, true
+		}
+		if fallbackPortPID != 0 {
+			return fallbackPortPID, true
 		}
 		return 0, false
 	}
 
+	src4 := srcIP.To4()
+	dst4 := dstIP.To4()
 	rowSize := unsafe.Sizeof(mibTCPRowOwnerPID{})
 	for i := uint32(0); i < count; i++ {
 		if offset+rowSize > uintptr(len(buf)) {
@@ -401,14 +428,32 @@ func resolveTCPPID(af uint32, srcPort uint16) (uint32, bool) {
 		}
 		row := (*mibTCPRowOwnerPID)(unsafe.Pointer(&buf[offset]))
 		if ntohsUint32(row.LocalPort) == srcPort {
-			return row.OwningPID, true
+			rowLocal := uint32ToIPv4(row.LocalAddr)
+			rowRemote := uint32ToIPv4(row.RemoteAddr)
+			if dstPort != 0 && ntohsUint32(row.RemotePort) == dstPort && dst4 != nil && rowRemote.Equal(dst4) {
+				if src4 != nil && rowLocal.Equal(src4) {
+					return row.OwningPID, true
+				}
+				if fallbackRemotePID == 0 {
+					fallbackRemotePID = row.OwningPID
+				}
+			}
+			if fallbackPortPID == 0 {
+				fallbackPortPID = row.OwningPID
+			}
 		}
 		offset += rowSize
+	}
+	if fallbackRemotePID != 0 {
+		return fallbackRemotePID, true
+	}
+	if fallbackPortPID != 0 {
+		return fallbackPortPID, true
 	}
 	return 0, false
 }
 
-func resolveUDPPID(af uint32, srcPort uint16) (uint32, bool) {
+func resolveUDPPID(af uint32, srcIP net.IP, srcPort uint16) (uint32, bool) {
 	var size uint32
 	r1, _, _ := procGetExtendedUdpTable.Call(0, uintptr(unsafe.Pointer(&size)), 0, uintptr(af), udpTableOwnerPID, 0)
 	if r1 != uintptr(syscall.ERROR_INSUFFICIENT_BUFFER) && size == 0 {
@@ -423,8 +468,10 @@ func resolveUDPPID(af uint32, srcPort uint16) (uint32, bool) {
 
 	count := binary.LittleEndian.Uint32(buf[:4])
 	offset := uintptr(4)
+	var fallbackPID uint32
 
 	if af == afInet6 {
+		src16 := srcIP.To16()
 		rowSize := unsafe.Sizeof(mibUDP6RowOwnerPID{})
 		for i := uint32(0); i < count; i++ {
 			if offset+rowSize > uintptr(len(buf)) {
@@ -432,13 +479,22 @@ func resolveUDPPID(af uint32, srcPort uint16) (uint32, bool) {
 			}
 			row := (*mibUDP6RowOwnerPID)(unsafe.Pointer(&buf[offset]))
 			if ntohsUint32(row.LocalPort) == srcPort {
-				return row.OwningPID, true
+				if src16 != nil && net.IP(row.LocalAddr[:]).Equal(src16) {
+					return row.OwningPID, true
+				}
+				if fallbackPID == 0 {
+					fallbackPID = row.OwningPID
+				}
 			}
 			offset += rowSize
+		}
+		if fallbackPID != 0 {
+			return fallbackPID, true
 		}
 		return 0, false
 	}
 
+	src4 := srcIP.To4()
 	rowSize := unsafe.Sizeof(mibUDPRowOwnerPID{})
 	for i := uint32(0); i < count; i++ {
 		if offset+rowSize > uintptr(len(buf)) {
@@ -446,11 +502,23 @@ func resolveUDPPID(af uint32, srcPort uint16) (uint32, bool) {
 		}
 		row := (*mibUDPRowOwnerPID)(unsafe.Pointer(&buf[offset]))
 		if ntohsUint32(row.LocalPort) == srcPort {
-			return row.OwningPID, true
+			if src4 != nil && uint32ToIPv4(row.LocalAddr).Equal(src4) {
+				return row.OwningPID, true
+			}
+			if fallbackPID == 0 {
+				fallbackPID = row.OwningPID
+			}
 		}
 		offset += rowSize
 	}
+	if fallbackPID != 0 {
+		return fallbackPID, true
+	}
 	return 0, false
+}
+
+func uint32ToIPv4(v uint32) net.IP {
+	return net.IPv4(byte(v), byte(v>>8), byte(v>>16), byte(v>>24))
 }
 
 func ntohsUint32(port uint32) uint16 {

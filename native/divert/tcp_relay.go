@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"sync"
+	"sync/atomic"
 )
 
 type TCPNatKey struct {
@@ -14,6 +15,8 @@ type TCPNatKey struct {
 }
 
 type TCPNatEntry struct {
+	ConnID      uint64
+	RuleID      string
 	SrcIP       net.IP
 	SrcPort     uint16
 	OrigDstIP   net.IP
@@ -23,17 +26,20 @@ type TCPNatEntry struct {
 
 // TCPRelay 同时维护 IPv4 与 IPv6 本地透明中继监听。
 type TCPRelay struct {
-	mu        sync.RWMutex
-	natTab    map[TCPNatKey]TCPNatEntry
-	listener4 net.Listener
-	listener6 net.Listener
-	port4     uint16
-	port6     uint16
+	mu         sync.RWMutex
+	natTab     map[TCPNatKey]TCPNatEntry
+	nextConnID atomic.Uint64
+	listener4  net.Listener
+	listener6  net.Listener
+	port4      uint16
+	port6      uint16
+	onTraffic  func(ruleID string, upload, download uint64)
 }
 
-func NewTCPRelay() *TCPRelay {
+func NewTCPRelay(onTraffic func(ruleID string, upload, download uint64)) *TCPRelay {
 	return &TCPRelay{
-		natTab: make(map[TCPNatKey]TCPNatEntry),
+		natTab:    make(map[TCPNatKey]TCPNatEntry),
+		onTraffic: onTraffic,
 	}
 }
 
@@ -93,9 +99,31 @@ func (r *TCPRelay) Ports() (uint16, uint16) {
 }
 
 func (r *TCPRelay) PutNAT(isIPv6 bool, srcPort uint16, entry TCPNatEntry) {
+	key := TCPNatKey{IsIPv6: isIPv6, SrcPort: srcPort}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.natTab[TCPNatKey{IsIPv6: isIPv6, SrcPort: srcPort}] = entry
+	if cur, ok := r.natTab[key]; ok &&
+		cur.OrigDstPort == entry.OrigDstPort &&
+		cur.TargetPort == entry.TargetPort &&
+		cur.OrigDstIP.Equal(entry.OrigDstIP) &&
+		cur.SrcIP.Equal(entry.SrcIP) {
+		// 同一连接的后续包保留原 ConnID 与规则归属，不重复分配
+		return
+	}
+	entry.ConnID = r.nextConnID.Add(1)
+	entry.SrcIP = append(net.IP(nil), entry.SrcIP...)
+	entry.OrigDstIP = append(net.IP(nil), entry.OrigDstIP...)
+	r.natTab[key] = entry
+}
+
+func (r *TCPRelay) PutNATForce(isIPv6 bool, srcPort uint16, entry TCPNatEntry) {
+	key := TCPNatKey{IsIPv6: isIPv6, SrcPort: srcPort}
+	entry.ConnID = r.nextConnID.Add(1)
+	entry.SrcIP = append(net.IP(nil), entry.SrcIP...)
+	entry.OrigDstIP = append(net.IP(nil), entry.OrigDstIP...)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.natTab[key] = entry
 }
 
 func (r *TCPRelay) GetNAT(isIPv6 bool, srcPort uint16) (TCPNatEntry, bool) {
@@ -105,10 +133,13 @@ func (r *TCPRelay) GetNAT(isIPv6 bool, srcPort uint16) (TCPNatEntry, bool) {
 	return entry, ok
 }
 
-func (r *TCPRelay) deleteNAT(isIPv6 bool, srcPort uint16) {
+func (r *TCPRelay) deleteNATIfMatch(isIPv6 bool, srcPort uint16, connID uint64) {
+	key := TCPNatKey{IsIPv6: isIPv6, SrcPort: srcPort}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.natTab, TCPNatKey{IsIPv6: isIPv6, SrcPort: srcPort})
+	if cur, ok := r.natTab[key]; ok && cur.ConnID == connID {
+		delete(r.natTab, key)
+	}
 }
 
 func (r *TCPRelay) acceptLoop(ln net.Listener, isIPv6 bool) {
@@ -131,27 +162,59 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, isIPv6 bool) {
 	srcPort := uint16(remoteAddr.Port)
 	entry, exists := r.GetNAT(isIPv6, srcPort)
 	if !exists {
+		log.Printf("[tcp-relay] nat entry missing for ipv6=%v srcPort=%d", isIPv6, srcPort)
 		return
 	}
-	defer r.deleteNAT(isIPv6, srcPort)
+	defer r.deleteNATIfMatch(isIPv6, srcPort, entry.ConnID)
 
 	proxyAddr := fmt.Sprintf("127.0.0.1:%d", entry.TargetPort)
-	upstream, err := DialSOCKS5TCP(proxyAddr, entry.OrigDstIP, entry.OrigDstPort)
+	targetHost, initialBuf := PeekHostFromConn(clientConn, defaultPeekTimout)
+	upstream, err := DialSOCKS5TCPHost(proxyAddr, targetHost, entry.OrigDstIP, entry.OrigDstPort)
 	if err != nil {
-		log.Printf("[tcp-relay] socks5 connect %s -> %v:%d failed: %v", proxyAddr, entry.OrigDstIP, entry.OrigDstPort, err)
+		log.Printf("[tcp-relay] socks5 connect rule=%s host=%q %s -> %v:%d failed: %v", entry.RuleID, targetHost, proxyAddr, entry.OrigDstIP, entry.OrigDstPort, err)
 		return
 	}
 	defer upstream.Close()
+
+	ruleID := entry.RuleID
+	if len(initialBuf) > 0 {
+		n, writeErr := upstream.Write(initialBuf)
+		if writeErr != nil {
+			log.Printf("[tcp-relay] write initial payload rule=%s failed: %v", ruleID, writeErr)
+			return
+		}
+		if r.onTraffic != nil && ruleID != "" && n > 0 {
+			r.onTraffic(ruleID, uint64(n), 0)
+		}
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(upstream, clientConn)
+		var dst io.Writer = upstream
+		if r.onTraffic != nil && ruleID != "" {
+			dst = &countingWriter{
+				w: upstream,
+				onBytes: func(n uint64) {
+					r.onTraffic(ruleID, n, 0)
+				},
+			}
+		}
+		_, _ = io.Copy(dst, clientConn)
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(clientConn, upstream)
+		var dst io.Writer = clientConn
+		if r.onTraffic != nil && ruleID != "" {
+			dst = &countingWriter{
+				w: clientConn,
+				onBytes: func(n uint64) {
+					r.onTraffic(ruleID, 0, n)
+				},
+			}
+		}
+		_, _ = io.Copy(dst, upstream)
 	}()
 	wg.Wait()
 }

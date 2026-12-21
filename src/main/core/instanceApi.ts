@@ -1,5 +1,6 @@
 import { AxiosInstance } from 'axios'
-import { getAppConfig } from '../config'
+import { getAppConfig, getProfileStr } from '../config'
+import { parseYaml } from '../utils/yaml'
 import { getInstanceRuntimeConfig } from './instanceManager'
 import { getInstanceAxios } from './mihomoApi'
 
@@ -173,4 +174,45 @@ export async function instanceUpdateProxyProviders(
   name: string
 ): Promise<void> {
   await getInstanceAxios(instanceId).put(`/providers/proxies/${encodeURIComponent(name)}`)
+}
+
+export async function getProfileProxyOptions(profileId: string): Promise<ProfileProxyOptions> {
+  if (!profileId) {
+    return { groups: [], proxies: [] }
+  }
+  const rawStr = await getProfileStr(profileId)
+  const parsed = parseYaml<Record<string, unknown>>(rawStr)
+  if (!parsed || typeof parsed !== 'object') {
+    return { groups: [], proxies: [] }
+  }
+
+  const rawProxies = Array.isArray(parsed['proxies']) ? parsed['proxies'] : []
+  const proxies: { name: string; type: string }[] = []
+  for (const item of rawProxies) {
+    if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).name === 'string') {
+      const rec = item as Record<string, unknown>
+      proxies.push({
+        name: String(rec.name),
+        type: typeof rec.type === 'string' ? rec.type : ''
+      })
+    }
+  }
+
+  const rawGroups = Array.isArray(parsed['proxy-groups']) ? parsed['proxy-groups'] : []
+  const groups: ProfileProxyGroupOption[] = []
+  for (const item of rawGroups) {
+    if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).name === 'string') {
+      const rec = item as Record<string, unknown>
+      const members = Array.isArray(rec.proxies)
+        ? rec.proxies.filter((p): p is string => typeof p === 'string' && p.length > 0)
+        : []
+      groups.push({
+        name: String(rec.name),
+        type: typeof rec.type === 'string' ? rec.type : '',
+        proxies: members
+      })
+    }
+  }
+
+  return { groups, proxies }
 }

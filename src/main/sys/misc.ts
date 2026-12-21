@@ -1,6 +1,6 @@
 import { execFile, execSync, spawn } from 'child_process'
 import { app, dialog, nativeImage, nativeTheme, shell } from 'electron'
-import { readFile } from 'fs/promises'
+import { readFile, readdir } from 'fs/promises'
 import path from 'path'
 import { promisify } from 'util'
 import { setupFirewallRules } from '@uruhalushia/sparkle-native'
@@ -27,6 +27,49 @@ export function getFilePath(
     filters: [{ name: filterName, extensions: ext }],
     properties: ['openFile']
   })
+}
+
+export async function scanExeInFolder(
+  dirPath?: string
+): Promise<{ folder: string; files: string[] } | undefined> {
+  let targetDir = dirPath?.trim()
+  if (!targetDir) {
+    const selected = dialog.showOpenDialogSync({
+      title: '选择要扫描的程序目录',
+      properties: ['openDirectory']
+    })
+    if (!selected || !selected[0]) return undefined
+    targetDir = selected[0]
+  }
+
+  const maxDepth = 10
+  const maxFiles = 500
+  const results = new Set<string>()
+
+  const walk = async (currentDir: string, depth: number): Promise<void> => {
+    if (depth > maxDepth || results.size >= maxFiles) return
+    let entries
+    try {
+      entries = await readdir(currentDir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (results.size >= maxFiles) break
+      const fullPath = path.join(currentDir, entry.name)
+      if (entry.isDirectory()) {
+        await walk(fullPath, depth + 1)
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.exe')) {
+        results.add(fullPath)
+      }
+    }
+  }
+
+  await walk(targetDir, 0)
+  return {
+    folder: targetDir,
+    files: Array.from(results).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+  }
 }
 
 export async function readTextFile(filePath: string): Promise<string> {

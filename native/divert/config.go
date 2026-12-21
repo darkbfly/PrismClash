@@ -24,14 +24,23 @@ type DivertConfig struct {
 	Rules                []ProcessRule `json:"rules"`
 }
 
+// RuleTrafficStat 记录单条分流规则的累计流量与实时速率（字节/秒）。
+type RuleTrafficStat struct {
+	UploadBytes   uint64 `json:"uploadBytes"`
+	DownloadBytes uint64 `json:"downloadBytes"`
+	UploadSpeed   uint64 `json:"uploadSpeed"`
+	DownloadSpeed uint64 `json:"downloadSpeed"`
+}
+
 // StatusReport 返回 WinDivert Sidecar 的当前运行状态。
 type StatusReport struct {
-	Running           bool   `json:"running"`
-	DriverLoaded      bool   `json:"driverLoaded"`
-	SidecarPID        int    `json:"sidecarPid"`
-	TCPRelayPort      uint16 `json:"tcpRelayPort,omitempty"`
-	TCPRelayPort6     uint16 `json:"tcpRelayPort6,omitempty"`
-	MatchedPackets    uint64 `json:"matchedPackets"`
-	ActiveUDPSessions int    `json:"activeUdpSessions"`
-	Error             string `json:"error,omitempty"`
+	Running           bool                       `json:"running"`
+	DriverLoaded      bool                       `json:"driverLoaded"`
+	SidecarPID        int                        `json:"sidecarPid"`
+	TCPRelayPort      uint16                     `json:"tcpRelayPort,omitempty"`
+	TCPRelayPort6     uint16                     `json:"tcpRelayPort6,omitempty"`
+	MatchedPackets    uint64                     `json:"matchedPackets"`
+	ActiveUDPSessions int                        `json:"activeUdpSessions"`
+	RuleStats         map[string]RuleTrafficStat `json:"ruleStats,omitempty"`
+	Error             string                     `json:"error,omitempty"`
 }

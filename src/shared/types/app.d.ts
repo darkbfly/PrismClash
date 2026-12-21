@@ -227,6 +227,19 @@ interface PortInstanceConfig {
   profileId: string
   overrideIds?: string[]
   useProfileOverrides?: boolean
+  defaultGroup?: string
+  defaultProxy?: string
+}
+
+interface ProfileProxyGroupOption {
+  name: string
+  type: string
+  proxies: string[]
+}
+
+interface ProfileProxyOptions {
+  groups: ProfileProxyGroupOption[]
+  proxies: { name: string; type: string }[]
 }
 
 type InstanceRuntimeState = 'stopped' | 'starting' | 'running' | 'error'
@@ -237,6 +250,8 @@ interface PortInstanceRuntime {
   pid?: number
   port: number
   listen: string
+  up?: number
+  down?: number
   error?: string
 }
 
@@ -264,6 +279,13 @@ interface ProcessDivertConfig {
   rules: ProcessDivertRule[]
 }
 
+interface ProcessDivertRuleStat {
+  uploadBytes: number
+  downloadBytes: number
+  uploadSpeed: number
+  downloadSpeed: number
+}
+
 interface ProcessDivertStatus {
   running: boolean
   available: boolean
@@ -274,5 +296,6 @@ interface ProcessDivertStatus {
   tcpRelayPort6?: number
   matchedPackets?: number
   activeUdpSessions?: number
+  ruleStats?: Record<string, ProcessDivertRuleStat>
   error?: string
 }

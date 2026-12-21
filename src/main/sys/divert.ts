@@ -230,6 +230,7 @@ export async function getDivertStatus(): Promise<ProcessDivertStatus> {
       tcpRelayPort6?: number
       matchedPackets?: number
       activeUdpSessions?: number
+      ruleStats?: Record<string, ProcessDivertRuleStat>
       error?: string
     }>('/status')
     return {
@@ -242,6 +243,7 @@ export async function getDivertStatus(): Promise<ProcessDivertStatus> {
       tcpRelayPort6: data.tcpRelayPort6,
       matchedPackets: data.matchedPackets ?? 0,
       activeUdpSessions: data.activeUdpSessions ?? 0,
+      ruleStats: data.ruleStats,
       error: data.error || lastError
     }
   } catch (error) {

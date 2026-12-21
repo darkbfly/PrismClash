@@ -79,6 +79,7 @@ import {
   readImageFileDataURL,
   readTextFile,
   resetAppConfig,
+  scanExeInFolder,
   setNativeTheme,
   setupFirewall
 } from '../sys/misc'
@@ -171,6 +172,7 @@ import {
   syncAllInstances
 } from '../core/instanceManager'
 import {
+  getProfileProxyOptions,
   instanceChangeProxy,
   instanceCloseConnections,
   instanceConnections,
@@ -407,6 +409,7 @@ export function registerIpcMainHandlers(): void {
   handle('stopService', () => ipcErrorWrapper(stopService)())
   handle('findSystemMihomo', () => findSystemMihomo())
   handle('getFilePath', (_e, ext, title, filterName) => getFilePath(ext, title, filterName))
+  handle('scanExeInFolder', (_e, dirPath?: string) => ipcErrorWrapper(scanExeInFolder)(dirPath))
   handle('readTextFile', (_e, filePath) => ipcErrorWrapper(readTextFile)(filePath))
   handle('readImageFileDataURL', (_e, filePath) => ipcErrorWrapper(readImageFileDataURL)(filePath))
   handle('getRuntimeConfigStr', ipcErrorWrapper(getRuntimeConfigStr))
@@ -542,6 +545,9 @@ export function registerIpcMainHandlers(): void {
   )
   handle('instanceUpdateProxyProviders', (_e, id: string, name: string) =>
     ipcErrorWrapper(instanceUpdateProxyProviders)(id, name)
+  )
+  handle('getProfileProxyOptions', (_e, profileId: string) =>
+    ipcErrorWrapper(getProfileProxyOptions)(profileId)
   )
   handle('getProcessDivertConfig', ipcErrorWrapper(getProcessDivertConfig))
   handle('saveProcessDivertConfig', (_e, config: ProcessDivertConfig) =>

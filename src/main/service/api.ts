@@ -752,7 +752,7 @@ async function requestLantern<T>(
     return (await getServiceAxios().request({ method, url: `/lantern${path}`, data })) as T
   } catch (error) {
     if (getServiceErrorStatus(error) === 404) {
-      throw new ServiceAPIError('当前服务版本不支持网关模式，请更新 sparkle-service 后重试', {
+      throw new ServiceAPIError('当前服务版本不支持网关模式，请更新 prismclash-service 后重试', {
         status: 404
       })
     }

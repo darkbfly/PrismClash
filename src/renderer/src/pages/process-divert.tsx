@@ -16,13 +16,75 @@ import SettingItem from '@renderer/components/base/base-setting-item'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import { useProfileConfig } from '@renderer/hooks/use-profile-config'
+import { calcTraffic } from '@renderer/utils/calc'
 import {
   getFilePath,
   getProcessDivertStatus,
   saveProcessDivertConfig,
+  scanExeInFolder,
   setProcessDivertEnabled
 } from '@renderer/utils/ipc'
 import { notify } from '@renderer/utils/notification'
+
+function splitPatternList(pattern: string): string[] {
+  const tokens: string[] = []
+  let cur = ''
+  let inQuote = false
+  for (const ch of pattern) {
+    if (ch === '"') {
+      inQuote = !inQuote
+    } else if ((ch === ';' || ch === '\n' || ch === '\r') && !inQuote) {
+      const cleaned = cur.trim().replace(/^["']|["']$/g, '')
+      if (cleaned) tokens.push(cleaned)
+      cur = ''
+    } else {
+      cur += ch
+    }
+  }
+  const tail = cur.trim().replace(/^["']|["']$/g, '')
+  if (tail) tokens.push(tail)
+  return tokens
+}
+
+function mergeUniquePatterns(existing: string[], incoming: string[]): { merged: string[]; added: number } {
+  const seen = new Set(existing.map((item) => item.toLowerCase()))
+  const merged = [...existing]
+  let added = 0
+  for (const raw of incoming) {
+    const item = raw.trim().replace(/^["']|["']$/g, '')
+    if (!item) continue
+    const key = item.toLowerCase()
+    if (!seen.has(key)) {
+      seen.add(key)
+      merged.push(item)
+      added++
+    }
+  }
+  return { merged, added }
+}
+
+function joinPatternList(items: string[]): string {
+  return items.join('; ')
+}
+
+function MiddleEllipsisPath({ value }: { value: string }): React.JSX.Element {
+  const sepIndex = Math.max(value.lastIndexOf('\\'), value.lastIndexOf('/'))
+  if (sepIndex < 0 || sepIndex === value.length - 1) {
+    return (
+      <span title={value} className="min-w-0 flex-1 truncate font-mono">
+        {value}
+      </span>
+    )
+  }
+  const dir = value.slice(0, sepIndex + 1)
+  const file = value.slice(sepIndex + 1)
+  return (
+    <span title={value} className="min-w-0 flex-1 flex items-center font-mono">
+      <span className="min-w-0 truncate text-default-500">{dir}</span>
+      <span className="shrink-0 font-medium text-foreground">{file}</span>
+    </span>
+  )
+}
 
 function createEmptyRule(defaultPort: number): ProcessDivertRule {
   return {
@@ -64,10 +126,12 @@ const ProcessDivert: React.FC = () => {
   const { data: status, mutate: mutateStatus } = useSWR(
     'process-divert-status',
     getProcessDivertStatus,
-    { refreshInterval: 3000, shouldRetryOnError: false }
+    { refreshInterval: 1000, shouldRetryOnError: false }
   )
 
   const [editingRule, setEditingRule] = useState<ProcessDivertRule | null>(null)
+  const [patternInput, setPatternInput] = useState('')
+  const [scanning, setScanning] = useState(false)
   const [isCreating, setIsCreating] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -139,11 +203,19 @@ const ProcessDivert: React.FC = () => {
   const handleSaveRule = async (): Promise<void> => {
     if (!editingRule) return
     try {
+      const currentList = splitPatternList(editingRule.pattern)
+      const pending = splitPatternList(patternInput)
+      const { merged } = mergeUniquePatterns(currentList, pending)
+      const ruleToSave: ProcessDivertRule = {
+        ...editingRule,
+        pattern: joinPatternList(merged)
+      }
       const nextRules = isCreating
-        ? [...divertConfig.rules, editingRule]
-        : divertConfig.rules.map((r) => (r.id === editingRule.id ? editingRule : r))
+        ? [...divertConfig.rules, ruleToSave]
+        : divertConfig.rules.map((r) => (r.id === ruleToSave.id ? ruleToSave : r))
       await persistConfig({ ...divertConfig, rules: nextRules })
       setEditingRule(null)
+      setPatternInput('')
     } catch (e) {
       notify(e, { variant: 'danger' })
     }
@@ -182,18 +254,75 @@ const ProcessDivert: React.FC = () => {
     }
   }
 
+  const handleAddPatternInput = (): void => {
+    if (!editingRule) return
+    const incoming = splitPatternList(patternInput)
+    if (incoming.length === 0) return
+    const { merged } = mergeUniquePatterns(splitPatternList(editingRule.pattern), incoming)
+    const hasPath = incoming.some((item) => item.includes('\\') || item.includes('/'))
+    setEditingRule({
+      ...editingRule,
+      matchType: hasPath ? 'path' : editingRule.matchType,
+      pattern: joinPatternList(merged)
+    })
+    setPatternInput('')
+  }
+
+  const handleRemovePattern = (target: string): void => {
+    if (!editingRule) return
+    const next = splitPatternList(editingRule.pattern).filter((item) => item !== target)
+    setEditingRule({
+      ...editingRule,
+      pattern: joinPatternList(next)
+    })
+  }
+
   const handlePickExe = async (): Promise<void> => {
     if (!editingRule) return
     const picked = await getFilePath(['exe'], '选择需要分流的程序')
     if (picked && picked[0]) {
+      const { merged } = mergeUniquePatterns(splitPatternList(editingRule.pattern), [picked[0]])
       setEditingRule({
         ...editingRule,
         matchType: 'path',
-        pattern: picked[0],
+        pattern: joinPatternList(merged),
         name: editingRule.name || picked[0].split(/[\\/]/).pop() || ''
       })
     }
   }
+
+  const handleScanFolder = async (): Promise<void> => {
+    if (!editingRule) return
+    setScanning(true)
+    try {
+      const result = await scanExeInFolder()
+      if (!result) return
+      if (result.files.length === 0) {
+        notify('所选文件夹内未扫描到 .exe 文件', { variant: 'warning' })
+        return
+      }
+      const { merged, added } = mergeUniquePatterns(
+        splitPatternList(editingRule.pattern),
+        result.files
+      )
+      const folderName = result.folder.split(/[\\/]/).filter(Boolean).pop() || ''
+      setEditingRule({
+        ...editingRule,
+        matchType: 'path',
+        pattern: joinPatternList(merged),
+        name: editingRule.name || folderName
+      })
+      notify(`扫描完成：发现 ${result.files.length} 个 exe，新增 ${added} 项`, {
+        variant: 'success'
+      })
+    } catch (e) {
+      notify(e, { variant: 'danger' })
+    } finally {
+      setScanning(false)
+    }
+  }
+
+  const editingPatternList = editingRule ? splitPatternList(editingRule.pattern) : []
 
   return (
     <BasePage
@@ -205,6 +334,7 @@ const ProcessDivert: React.FC = () => {
           className="app-nodrag"
           onPress={() => {
             setIsCreating(true)
+            setPatternInput('')
             setEditingRule(createEmptyRule(instances[0]?.port || primaryMixedPort))
           }}
         >
@@ -345,6 +475,22 @@ const ProcessDivert: React.FC = () => {
                             : actionLabelMap[rule.action]}
                         </Chip.Label>
                       </Chip>
+                      {rule.action === 'proxy' && (() => {
+                        const stat = status?.ruleStats?.[rule.id]
+                        const up = stat?.uploadSpeed ?? 0
+                        const down = stat?.downloadSpeed ?? 0
+                        const active = up > 0 || down > 0
+                        return (
+                          <span
+                            className={`inline-flex items-center gap-2 rounded-md px-2 py-0.5 text-sm tabular-nums ${
+                              active ? 'bg-default-100 text-foreground' : 'text-default-400'
+                            }`}
+                          >
+                            <span>↑ {calcTraffic(up)}/s</span>
+                            <span>↓ {calcTraffic(down)}/s</span>
+                          </span>
+                        )
+                      })()}
                     </div>
                     <Switch
                       size="sm"
@@ -362,7 +508,30 @@ const ProcessDivert: React.FC = () => {
                   </div>
 
                   <div className="flex items-center justify-between gap-2 text-sm text-default-500">
-                    <span className="truncate font-mono">{rule.pattern}</span>
+                    <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
+                      {(() => {
+                        const list = splitPatternList(rule.pattern)
+                        const preview = list.slice(0, 3)
+                        return (
+                          <>
+                            {preview.map((item) => (
+                              <span
+                                key={item}
+                                title={item}
+                                className="max-w-full truncate rounded bg-default-100 px-1.5 py-0.5 font-mono text-sm"
+                              >
+                                {item}
+                              </span>
+                            ))}
+                            {list.length > 3 && (
+                              <span className="shrink-0 text-sm text-default-400">
+                                等 {list.length} 项
+                              </span>
+                            )}
+                          </>
+                        )
+                      })()}
+                    </div>
                     <div className="flex items-center gap-1 shrink-0">
                       <Button
                         size="sm"
@@ -391,6 +560,7 @@ const ProcessDivert: React.FC = () => {
                         aria-label="编辑规则"
                         onPress={() => {
                           setIsCreating(false)
+                          setPatternInput('')
                           setEditingRule({ ...rule })
                         }}
                       >
@@ -420,20 +590,24 @@ const ProcessDivert: React.FC = () => {
           <Modal.Backdrop
             isOpen={true}
             onOpenChange={(open) => {
-              if (!open) setEditingRule(null)
+              if (!open) {
+                setEditingRule(null)
+                setPatternInput('')
+              }
             }}
             variant="blur"
             className="top-12 h-[calc(100%-48px)]"
           >
             <Modal.Container scroll="inside" className="h-full">
-              <Modal.Dialog className="w-135 max-w-[calc(100vw-32px)]">
+              <Modal.Dialog className="w-160 max-w-[calc(100vw-32px)]">
                 <Modal.Header className="app-drag">
                   <Modal.Heading>{isCreating ? '新增分流规则' : '编辑分流规则'}</Modal.Heading>
                 </Modal.Header>
                 <Modal.Body className="space-y-3 py-3">
                   <div className="space-y-1">
-                    <Label className="text-sm">规则备注（可选）</Label>
+                    <Label className="block text-sm">规则备注（可选）</Label>
                     <Input
+                      className="w-full"
                       value={editingRule.name || ''}
                       onChange={(e) => setEditingRule({ ...editingRule, name: e.target.value })}
                       placeholder="例如：Chrome 走订阅 A"
@@ -441,7 +615,7 @@ const ProcessDivert: React.FC = () => {
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <Label className="text-sm">匹配方式</Label>
+                      <Label className="block text-sm">匹配方式</Label>
                       <Select
                         aria-label="匹配方式"
                         value={editingRule.matchType}
@@ -473,7 +647,7 @@ const ProcessDivert: React.FC = () => {
                       </Select>
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-sm">传输协议</Label>
+                      <Label className="block text-sm">传输协议</Label>
                       <Select
                         aria-label="传输协议"
                         value={editingRule.protocol || 'all'}
@@ -508,19 +682,75 @@ const ProcessDivert: React.FC = () => {
                       </Select>
                     </div>
                   </div>
-                  <div className="space-y-1">
-                    <Label className="text-sm">进程表达式（支持分号分隔多个及 * 通配符）</Label>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label className="block text-sm">
+                        进程列表（共 {editingPatternList.length} 项）
+                      </Label>
+                      {editingPatternList.length > 0 && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-2 text-danger"
+                          onPress={() => setEditingRule({ ...editingRule, pattern: '' })}
+                        >
+                          清空列表
+                        </Button>
+                      )}
+                    </div>
                     <div className="flex gap-2">
                       <Input
-                        className="flex-1"
-                        value={editingRule.pattern}
-                        onChange={(e) => setEditingRule({ ...editingRule, pattern: e.target.value })}
-                        placeholder="chrome.exe 或 C:\Program Files\...\app.exe"
+                        className="flex-1 min-w-0"
+                        value={patternInput}
+                        onChange={(e) => setPatternInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            handleAddPatternInput()
+                          }
+                        }}
+                        placeholder="输入进程名或路径后回车添加"
                       />
+                      <Button variant="secondary" onPress={handleAddPatternInput}>
+                        添加
+                      </Button>
                       <Button variant="secondary" onPress={() => void handlePickExe()}>
                         <LuFolderOpen />
                         选择程序
                       </Button>
+                      <Button
+                        variant="secondary"
+                        isDisabled={scanning}
+                        onPress={() => void handleScanFolder()}
+                      >
+                        {scanning ? '扫描中...' : '扫描文件夹'}
+                      </Button>
+                    </div>
+                    <div className="max-h-44 overflow-y-auto custom-scrollbar rounded-lg border border-divider bg-default-50 p-1.5 space-y-1">
+                      {editingPatternList.length === 0 ? (
+                        <div className="py-4 text-center text-sm text-default-400">
+                          暂无进程，请手动添加、选择 .exe 或扫描文件夹
+                        </div>
+                      ) : (
+                        editingPatternList.map((item) => (
+                          <div
+                            key={item}
+                            className="flex items-center justify-between gap-2 rounded-md bg-background px-2.5 py-1.5 text-sm"
+                          >
+                            <MiddleEllipsisPath value={item} />
+                            <Button
+                              size="sm"
+                              variant="danger-soft"
+                              isIconOnly
+                              aria-label={`移除 ${item}`}
+                              className="h-6 min-w-6 shrink-0"
+                              onPress={() => handleRemovePattern(item)}
+                            >
+                              <LuTrash2 />
+                            </Button>
+                          </div>
+                        ))
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center justify-between py-1">
@@ -540,7 +770,7 @@ const ProcessDivert: React.FC = () => {
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <Label className="text-sm">分流动作</Label>
+                      <Label className="block text-sm">分流动作</Label>
                       <Select
                         aria-label="分流动作"
                         value={editingRule.action}
@@ -576,7 +806,7 @@ const ProcessDivert: React.FC = () => {
                     </div>
                     {editingRule.action === 'proxy' && (
                       <div className="space-y-1">
-                        <Label className="text-sm">目标端口</Label>
+                        <Label className="block text-sm">目标端口</Label>
                         <Select
                           aria-label="目标端口"
                           value={String(editingRule.targetPort || primaryMixedPort)}
@@ -588,7 +818,7 @@ const ProcessDivert: React.FC = () => {
                           }
                         >
                           <Select.Trigger>
-                            <Select.Value>
+                            <Select.Value className="truncate whitespace-nowrap">
                               {formatTargetPort(editingRule.targetPort)}
                             </Select.Value>
                             <Select.Indicator />
@@ -613,7 +843,7 @@ const ProcessDivert: React.FC = () => {
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <Label className="text-sm">目标 IP / CIDR（可选，留空为全部）</Label>
+                      <Label className="block text-sm">目标 IP / CIDR（可选，留空为全部）</Label>
                       <Input
                         value={editingRule.targetHosts || ''}
                         onChange={(e) =>
@@ -623,7 +853,7 @@ const ProcessDivert: React.FC = () => {
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-sm">目标端口过滤（可选，留空为全部）</Label>
+                      <Label className="block text-sm">目标端口过滤（可选，留空为全部）</Label>
                       <Input
                         value={editingRule.targetPorts || ''}
                         onChange={(e) =>
@@ -635,7 +865,13 @@ const ProcessDivert: React.FC = () => {
                   </div>
                 </Modal.Body>
                 <Modal.Footer>
-                  <Button variant="secondary" onPress={() => setEditingRule(null)}>
+                  <Button
+                    variant="secondary"
+                    onPress={() => {
+                      setEditingRule(null)
+                      setPatternInput('')
+                    }}
+                  >
                     取消
                   </Button>
                   <Button variant="primary" isDisabled={saving} onPress={() => void handleSaveRule()}>

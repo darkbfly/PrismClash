@@ -96,9 +96,9 @@ export function mihomoIpcPath(): string {
 
 export function serviceIpcPath(): string {
   if (process.platform === 'win32') {
-    return '\\\\.\\pipe\\sparkle\\service'
+    return '\\\\.\\pipe\\prismclash\\service'
   }
-  return '/tmp/sparkle-service.sock'
+  return '/tmp/prismclash-service.sock'
 }
 
 function safeInstanceId(instanceId: string): string {
@@ -156,7 +156,7 @@ function systemCorePath(): string {
 export function servicePath(): string {
   if (systemCoreOnlyBuild) return systemServicePath
   const isWin = process.platform === 'win32'
-  return path.join(resourcesFilesDir(), `sparkle-service${isWin ? '.exe' : ''}`)
+  return path.join(resourcesFilesDir(), `prismclash-service${isWin ? '.exe' : ''}`)
 }
 
 export function serviceAuthStorePath(): string {

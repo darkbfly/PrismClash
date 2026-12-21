@@ -8,6 +8,7 @@ import { initDivertWatchers, syncDivertFromConfig } from './sys/divert'
 import { stopNetworkDetection } from './core/network'
 import { disableSysProxySync, triggerSysProxy } from './sys/sysproxy'
 import icon from '../../resources/icon.png?asset'
+import winIcon from '../../resources/icon.ico?asset'
 import { createTray } from './resolve/tray'
 import { createApplicationMenu } from './resolve/menu'
 import { init } from './utils/init'
@@ -281,7 +282,11 @@ export async function createWindow(appConfig?: AppConfig): Promise<void> {
             height: 49
           },
       autoHideMenuBar: true,
-      ...(process.platform === 'linux' ? { icon: icon } : {}),
+      ...(process.platform === 'linux'
+        ? { icon: icon }
+        : process.platform === 'win32'
+          ? { icon: winIcon }
+          : {}),
       webPreferences: {
         preload: join(__dirname, '../preload/index.js'),
         spellcheck: false,

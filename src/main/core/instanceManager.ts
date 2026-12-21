@@ -4,6 +4,7 @@ import os from 'os'
 import { rm } from 'fs/promises'
 import { existsSync } from 'fs'
 import axios from 'axios'
+import WebSocket from 'ws'
 import { mainWindow } from '..'
 import {
   getAppConfig,
@@ -27,6 +28,9 @@ interface InstanceRuntime {
   config: PortInstanceConfig
   runtimeConfig?: MihomoConfig
   child?: ChildProcess
+  trafficWs?: WebSocket
+  up: number
+  down: number
   status: InstanceRuntimeState
   pid?: number
   error?: string
@@ -53,7 +57,9 @@ function buildConfigFingerprint(inst: PortInstanceConfig): string {
     listen: inst.listen || '127.0.0.1',
     profileId: inst.profileId,
     overrideIds: inst.overrideIds || [],
-    useProfileOverrides: inst.useProfileOverrides !== false
+    useProfileOverrides: inst.useProfileOverrides !== false,
+    defaultGroup: inst.defaultGroup || '',
+    defaultProxy: inst.defaultProxy || ''
   })
 }
 
@@ -117,6 +123,56 @@ async function resolveCoreBinary(core: AppConfig['core']): Promise<string> {
   }
 }
 
+function closeInstanceTrafficStream(rt: InstanceRuntime): void {
+  const ws = rt.trafficWs
+  rt.trafficWs = undefined
+  rt.up = 0
+  rt.down = 0
+  if (ws) {
+    ws.removeAllListeners()
+    ws.on('error', () => {})
+    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+      ws.close()
+    }
+  }
+}
+
+function startInstanceTrafficStream(rt: InstanceRuntime): void {
+  closeInstanceTrafficStream(rt)
+  const ipcPath = instanceIpcPath(rt.config.id)
+  const ws = new WebSocket(`ws+unix:${ipcPath}:/traffic`)
+  rt.trafficWs = ws
+
+  ws.on('message', (data) => {
+    try {
+      const json = JSON.parse(data.toString()) as { up?: number; down?: number }
+      rt.up = typeof json.up === 'number' ? json.up : 0
+      rt.down = typeof json.down === 'number' ? json.down : 0
+    } catch {
+      // ignore malformed frame
+    }
+  })
+
+  ws.on('close', () => {
+    if (rt.trafficWs === ws) {
+      rt.trafficWs = undefined
+      rt.up = 0
+      rt.down = 0
+      if (!rt.stopping && rt.status === 'running') {
+        setTimeout(() => {
+          if (!rt.stopping && rt.status === 'running' && !rt.trafficWs) {
+            startInstanceTrafficStream(rt)
+          }
+        }, 1000)
+      }
+    }
+  })
+
+  ws.on('error', () => {
+    ws.close()
+  })
+}
+
 async function startInstanceInternal(config: PortInstanceConfig): Promise<void> {
   await stopInstanceInternal(config.id)
 
@@ -133,6 +189,8 @@ async function startInstanceInternal(config: PortInstanceConfig): Promise<void> 
 
   const rt: InstanceRuntime = {
     config,
+    up: 0,
+    down: 0,
     status: 'starting',
     logs: instances.get(config.id)?.logs ?? [],
     stopping: false,
@@ -245,6 +303,38 @@ async function startInstanceInternal(config: PortInstanceConfig): Promise<void> 
 
     rt.status = 'running'
     rt.error = undefined
+    startInstanceTrafficStream(rt)
+    if (config.defaultProxy) {
+      try {
+        const client = axios.create({
+          baseURL: 'http://localhost',
+          socketPath: instanceIpcPath(config.id),
+          timeout: 5000
+        })
+        let targetGroup = config.defaultGroup
+        if (!targetGroup) {
+          const proxyGroups = (runtimeConfig['proxy-groups'] ?? []) as Array<{
+            name: string
+            type?: string
+            proxies?: string[]
+          }>
+          const matched = proxyGroups.find(
+            (g) =>
+              (!g.type || g.type.toLowerCase() === 'select') &&
+              Array.isArray(g.proxies) &&
+              g.proxies.includes(config.defaultProxy!)
+          )
+          targetGroup = matched?.name || 'GLOBAL'
+        }
+        await client.put(`/proxies/${encodeURIComponent(targetGroup)}`, {
+          name: config.defaultProxy
+        })
+      } catch (err) {
+        await appendAppLog(
+          `[InstanceManager]: apply default proxy for ${config.id} failed: ${err}\n`
+        ).catch(() => {})
+      }
+    }
     emitStatusUpdate()
 
     child.once('close', (code, signal) => {
@@ -297,6 +387,7 @@ async function stopInstanceInternal(id: string): Promise<void> {
   const rt = instances.get(id)
   if (!rt) return
   rt.stopping = true
+  closeInstanceTrafficStream(rt)
   const child = rt.child
   rt.child = undefined
   rt.pid = undefined
@@ -315,6 +406,8 @@ export function listInstanceStatuses(): PortInstanceRuntime[] {
     pid: rt.pid,
     port: rt.config.port,
     listen: rt.config.listen || '127.0.0.1',
+    up: rt.up,
+    down: rt.down,
     error: rt.error
   }))
 }
@@ -398,6 +491,8 @@ export async function syncAllInstances(): Promise<void> {
       if (!instances.has(inst.id)) {
         instances.set(inst.id, {
           config: inst,
+          up: 0,
+          down: 0,
           status: 'stopped',
           logs: [],
           stopping: false,

@@ -30,7 +30,9 @@ export function normalizePortInstances(instances: PortInstanceConfig[]): PortIns
     overrideIds: Array.isArray(item.overrideIds)
       ? Array.from(new Set(item.overrideIds.map((id) => String(id).trim()).filter(Boolean)))
       : [],
-    useProfileOverrides: item.useProfileOverrides !== false
+    useProfileOverrides: item.useProfileOverrides !== false,
+    defaultGroup: item.defaultGroup?.trim() || undefined,
+    defaultProxy: item.defaultProxy?.trim() || undefined
   }))
 }
 

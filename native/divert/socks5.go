@@ -10,6 +10,11 @@ import (
 
 // DialSOCKS5TCP 通过无认证 SOCKS5 协议连接到目标 IPv4/IPv6:Port。
 func DialSOCKS5TCP(proxyAddr string, targetIP net.IP, targetPort uint16) (net.Conn, error) {
+	return DialSOCKS5TCPHost(proxyAddr, "", targetIP, targetPort)
+}
+
+// DialSOCKS5TCPHost 优先使用域名（ATYP=0x03），为空时回退为 IPv4/IPv6 地址发起 SOCKS5 CONNECT。
+func DialSOCKS5TCPHost(proxyAddr, targetHost string, targetIP net.IP, targetPort uint16) (net.Conn, error) {
 	conn, err := net.DialTimeout("tcp", proxyAddr, 8*time.Second)
 	if err != nil {
 		return nil, err
@@ -20,7 +25,7 @@ func DialSOCKS5TCP(proxyAddr string, targetIP net.IP, targetPort uint16) (net.Co
 		return nil, err
 	}
 
-	req, err := buildSOCKS5ConnectRequest(targetIP, targetPort)
+	req, err := buildSOCKS5ConnectHostRequest(targetHost, targetIP, targetPort)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -36,6 +41,21 @@ func DialSOCKS5TCP(proxyAddr string, targetIP net.IP, targetPort uint16) (net.Co
 		return nil, err
 	}
 	return conn, nil
+}
+
+func buildSOCKS5ConnectHostRequest(targetHost string, targetIP net.IP, targetPort uint16) ([]byte, error) {
+	if targetHost != "" && len(targetHost) <= 255 {
+		req := make([]byte, 7+len(targetHost))
+		req[0] = 0x05 // VER
+		req[1] = 0x01 // CONNECT
+		req[2] = 0x00 // RSV
+		req[3] = 0x03 // ATYP DOMAIN
+		req[4] = byte(len(targetHost))
+		copy(req[5:5+len(targetHost)], targetHost)
+		binary.BigEndian.PutUint16(req[5+len(targetHost):], targetPort)
+		return req, nil
+	}
+	return buildSOCKS5ConnectRequest(targetIP, targetPort)
 }
 
 func buildSOCKS5ConnectRequest(targetIP net.IP, targetPort uint16) ([]byte, error) {

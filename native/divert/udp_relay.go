@@ -16,6 +16,7 @@ type UDPSessionKey struct {
 
 type udpSession struct {
 	key        UDPSessionKey
+	ruleID     string
 	srcIP      net.IP
 	targetPort int
 	addrData   [64]byte
@@ -25,15 +26,17 @@ type udpSession struct {
 }
 
 type UDPRelay struct {
-	mu       sync.Mutex
-	sessions map[UDPSessionKey]*udpSession
-	onReturn func(isIPv6 bool, pkt []byte, addrData [64]byte)
-	stopCh   chan struct{}
+	mu        sync.Mutex
+	sessions  map[UDPSessionKey]*udpSession
+	onReturn  func(isIPv6 bool, pkt []byte, addrData [64]byte)
+	onTraffic func(ruleID string, upload, download uint64)
+	stopCh    chan struct{}
 }
 
-func NewUDPRelay() *UDPRelay {
+func NewUDPRelay(onTraffic func(ruleID string, upload, download uint64)) *UDPRelay {
 	return &UDPRelay{
-		sessions: make(map[UDPSessionKey]*udpSession),
+		sessions:  make(map[UDPSessionKey]*udpSession),
+		onTraffic: onTraffic,
 	}
 }
 
@@ -68,6 +71,7 @@ func (r *UDPRelay) SessionCount() int {
 }
 
 func (r *UDPRelay) Forward(
+	ruleID string,
 	isIPv6 bool,
 	pid uint32,
 	srcIP net.IP,
@@ -79,19 +83,26 @@ func (r *UDPRelay) Forward(
 	payload []byte,
 ) error {
 	key := UDPSessionKey{IsIPv6: isIPv6, PID: pid, SrcPort: srcPort}
-	sess, err := r.getOrCreateSession(key, srcIP, targetPort, addrData)
+	sess, err := r.getOrCreateSession(key, ruleID, srcIP, targetPort, addrData)
 	if err != nil {
 		return err
+	}
+	if ruleID != "" {
+		sess.ruleID = ruleID
 	}
 	sess.addrData = addrData
 	sess.lastActive = time.Now()
 	pkt := EncodeSOCKS5UDPPacket(dstIP, dstPort, payload)
 	_, err = sess.udpConn.Write(pkt)
+	if err == nil && r.onTraffic != nil && sess.ruleID != "" {
+		r.onTraffic(sess.ruleID, uint64(len(payload)), 0)
+	}
 	return err
 }
 
 func (r *UDPRelay) getOrCreateSession(
 	key UDPSessionKey,
+	ruleID string,
 	srcIP net.IP,
 	targetPort int,
 	addrData [64]byte,
@@ -123,6 +134,7 @@ func (r *UDPRelay) getOrCreateSession(
 
 	s := &udpSession{
 		key:        key,
+		ruleID:     ruleID,
 		srcIP:      storedSrc,
 		targetPort: targetPort,
 		addrData:   addrData,
@@ -157,6 +169,9 @@ func (r *UDPRelay) readLoop(s *udpSession) {
 			continue
 		}
 
+		if r.onTraffic != nil && s.ruleID != "" {
+			r.onTraffic(s.ruleID, 0, uint64(len(payload)))
+		}
 		r.mu.Lock()
 		cb := r.onReturn
 		r.mu.Unlock()

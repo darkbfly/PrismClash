@@ -8,22 +8,29 @@ import {
   ListBox,
   Modal,
   Select,
+  Spinner,
   Surface,
   Switch
 } from '@heroui/react'
 import React, { useEffect, useState } from 'react'
 import { FaPlus } from 'react-icons/fa6'
 import { LuLayers, LuPencil, LuPlay, LuRotateCw, LuSquare, LuTerminal, LuTrash2 } from 'react-icons/lu'
-import { MdDeleteForever } from 'react-icons/md'
+import { MdDeleteForever, MdOutlineSpeed } from 'react-icons/md'
 import useSWR from 'swr'
 import BasePage from '@renderer/components/base/base-page'
 import InstanceProxiesDrawer from '@renderer/components/port-instances/instance-proxies-drawer'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { useOverrideConfig } from '@renderer/hooks/use-override-config'
 import { useProfileConfig } from '@renderer/hooks/use-profile-config'
+import { runDelayTestsWithConcurrency } from '@renderer/utils/delay-test'
+import { calcTraffic } from '@renderer/utils/calc'
 import {
   getPortInstanceLogs,
+  getProfileProxyOptions,
+  instanceGroupDelay,
+  instanceProxyDelay,
   listInstanceStatuses,
+  mihomoProxyDelay,
   restartPortInstance,
   savePortInstances,
   startPortInstance,
@@ -74,7 +81,7 @@ const PortInstances: React.FC = () => {
   const { data: statuses = [], mutate: mutateStatuses } = useSWR(
     'port-instance-statuses',
     listInstanceStatuses,
-    { refreshInterval: 3000, shouldRetryOnError: false }
+    { refreshInterval: 1000, shouldRetryOnError: false }
   )
 
   const [editing, setEditing] = useState<PortInstanceConfig | null>(null)
@@ -83,6 +90,121 @@ const PortInstances: React.FC = () => {
   const [busyId, setBusyId] = useState<string | null>(null)
   const [proxiesTarget, setProxiesTarget] = useState<PortInstanceConfig | null>(null)
   const [logsModal, setLogsModal] = useState<{ name: string; lines: string[] } | null>(null)
+  const [proxyDelays, setProxyDelays] = useState<Record<string, number>>({})
+  const [testingDelays, setTestingDelays] = useState(false)
+
+  const { data: profileProxyOptions } = useSWR(
+    editing?.profileId ? ['profile-proxy-options', editing.profileId] : null,
+    () => getProfileProxyOptions(editing!.profileId),
+    { shouldRetryOnError: false }
+  )
+  const selectGroups = (profileProxyOptions?.groups ?? []).filter(
+    (g) => !g.type || g.type.toLowerCase() === 'select'
+  )
+  const activeGroup = editing?.defaultGroup
+    ? profileProxyOptions?.groups.find((g) => g.name === editing.defaultGroup)
+    : undefined
+  const candidateProxies: string[] = activeGroup
+    ? activeGroup.proxies
+    : Array.from(
+        new Set([
+          ...(profileProxyOptions?.proxies ?? []).map((p) => p.name),
+          ...selectGroups.flatMap((g) => g.proxies)
+        ])
+      )
+
+  const sortedCandidateProxies = [...candidateProxies].sort((a, b) => {
+    const da = proxyDelays[a]
+    const db = proxyDelays[b]
+    const score = (d: number | undefined): number => {
+      if (d === undefined) return Number.MAX_SAFE_INTEGER - 1
+      if (d <= 0) return Number.MAX_SAFE_INTEGER
+      return d
+    }
+    return score(da) - score(db)
+  })
+
+  const delayColorClass = (delay: number | undefined): string => {
+    if (delay === undefined) return 'text-default-400'
+    if (delay <= 0) return 'text-danger'
+    if (delay < 200) return 'text-success'
+    if (delay < 500) return 'text-warning'
+    return 'text-danger'
+  }
+
+  const formatDelayLabel = (delay: number | undefined): string => {
+    if (delay === undefined) return ''
+    if (delay <= 0) return '超时'
+    return `${delay} ms`
+  }
+
+  const handleTestCandidateProxies = async (): Promise<void> => {
+    if (!editing || candidateProxies.length === 0) return
+    setTestingDelays(true)
+    const nextDelays: Record<string, number> = {}
+    const savedInst = !isCreating ? instances.find((i) => i.id === editing.id) : undefined
+    const canUseInstanceApi = Boolean(
+      savedInst &&
+        statusMap.get(savedInst.id)?.status === 'running' &&
+        savedInst.profileId === editing.profileId
+    )
+    try {
+      if (canUseInstanceApi) {
+        if (editing.defaultGroup) {
+          const result = await instanceGroupDelay(editing.id, editing.defaultGroup)
+          for (const name of candidateProxies) {
+            nextDelays[name] = result[name] ?? 0
+          }
+          setProxyDelays({ ...nextDelays })
+        } else {
+          await runDelayTestsWithConcurrency(
+            candidateProxies,
+            appConfig?.delayTestConcurrency,
+            async (name) => {
+              try {
+                const res = await instanceProxyDelay(editing.id, name)
+                nextDelays[name] = res.delay ?? 0
+              } catch {
+                nextDelays[name] = 0
+              }
+              setProxyDelays((prev) => ({ ...prev, [name]: nextDelays[name] }))
+            }
+          )
+        }
+        notify('节点测速完成', { variant: 'success' })
+        return
+      }
+
+      let hitCount = 0
+      await runDelayTestsWithConcurrency(
+        candidateProxies,
+        appConfig?.delayTestConcurrency,
+        async (name) => {
+          try {
+            const res = await mihomoProxyDelay(name)
+            if (typeof res?.delay === 'number' && res.delay > 0) {
+              hitCount++
+              nextDelays[name] = res.delay
+            } else {
+              nextDelays[name] = 0
+            }
+          } catch {
+            // 主内核不包含该节点
+          }
+        }
+      )
+      if (hitCount > 0) {
+        setProxyDelays(nextDelays)
+        notify(`已通过主内核完成 ${hitCount} 个节点测速`, { variant: 'success' })
+      } else {
+        notify('当前实例尚未启动，请先保存并启动后再测速', { variant: 'warning' })
+      }
+    } catch (e) {
+      notify(e, { variant: 'danger' })
+    } finally {
+      setTestingDelays(false)
+    }
+  }
 
   useEffect(() => {
     const handler = (): void => {
@@ -113,6 +235,7 @@ const PortInstances: React.FC = () => {
       draft.profileId = profileConfig?.current || profiles[0].id
     }
     setIsCreating(true)
+    setProxyDelays({})
     setEditing(draft)
   }
 
@@ -237,6 +360,21 @@ const PortInstances: React.FC = () => {
                         {rt?.pid && (
                           <span className="text-sm text-default-500">PID {rt.pid}</span>
                         )}
+                        {state === 'running' && (() => {
+                          const up = rt?.up ?? 0
+                          const down = rt?.down ?? 0
+                          const active = up > 0 || down > 0
+                          return (
+                            <span
+                              className={`inline-flex items-center gap-2 rounded-md px-2 py-0.5 text-sm tabular-nums ${
+                                active ? 'bg-default-100 text-foreground' : 'text-default-400'
+                              }`}
+                            >
+                              <span>↑ {calcTraffic(up)}/s</span>
+                              <span>↓ {calcTraffic(down)}/s</span>
+                            </span>
+                          )
+                        })()}
                       </div>
                       <Switch
                         size="sm"
@@ -256,6 +394,12 @@ const PortInstances: React.FC = () => {
                     <div className="flex items-center justify-between gap-2 flex-wrap text-sm text-default-500">
                       <div className="flex items-center gap-3 flex-wrap">
                         <span>订阅：{profileName}</span>
+                        {inst.defaultProxy && (
+                          <span>
+                            默认节点：{inst.defaultGroup ? `${inst.defaultGroup} → ` : ''}
+                            {inst.defaultProxy}
+                          </span>
+                        )}
                         <span>
                           覆写：{inst.useProfileOverrides !== false ? '继承订阅覆写' : '仅独立覆写'}
                           {inst.overrideIds?.length ? ` + ${inst.overrideIds.length} 项` : ''}
@@ -320,6 +464,7 @@ const PortInstances: React.FC = () => {
                           aria-label="编辑实例"
                           onPress={() => {
                             setIsCreating(false)
+                            setProxyDelays({})
                             setEditing({ ...inst, overrideIds: [...(inst.overrideIds ?? [])] })
                           }}
                         >
@@ -368,8 +513,9 @@ const PortInstances: React.FC = () => {
                 </Modal.Header>
                 <Modal.Body className="space-y-3 py-3">
                   <div className="space-y-1">
-                    <Label className="text-sm">实例名称</Label>
+                    <Label className="block text-sm">实例名称</Label>
                     <Input
+                      className="w-full"
                       value={editing.name}
                       onChange={(e) => setEditing({ ...editing, name: e.target.value })}
                       placeholder="例如：订阅 A - 20001"
@@ -377,8 +523,9 @@ const PortInstances: React.FC = () => {
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <Label className="text-sm">监听端口</Label>
+                      <Label className="block text-sm">监听端口</Label>
                       <Input
+                        className="w-full"
                         type="number"
                         value={String(editing.port)}
                         onChange={(e) =>
@@ -388,7 +535,7 @@ const PortInstances: React.FC = () => {
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-sm">监听地址</Label>
+                      <Label className="block text-sm">监听地址</Label>
                       <Select
                         aria-label="监听地址"
                         value={editing.listen || '127.0.0.1'}
@@ -414,14 +561,22 @@ const PortInstances: React.FC = () => {
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-sm">绑定订阅</Label>
+                    <Label className="block text-sm">绑定订阅</Label>
                     <Select
                       aria-label="绑定订阅"
                       value={editing.profileId || null}
-                      onChange={(val) => setEditing({ ...editing, profileId: String(val) })}
+                      onChange={(val) => {
+                        setProxyDelays({})
+                        setEditing({
+                          ...editing,
+                          profileId: String(val),
+                          defaultGroup: undefined,
+                          defaultProxy: undefined
+                        })
+                      }}
                     >
                       <Select.Trigger>
-                        <Select.Value>
+                        <Select.Value className="truncate whitespace-nowrap">
                           {profiles.find((p) => p.id === editing.profileId)?.name || '请选择订阅'}
                         </Select.Value>
                         <Select.Indicator />
@@ -437,6 +592,113 @@ const PortInstances: React.FC = () => {
                         </ListBox>
                       </Select.Popover>
                     </Select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className="block text-sm">默认策略组（可选）</Label>
+                      <Select
+                        aria-label="默认策略组"
+                        value={editing.defaultGroup || '__auto__'}
+                        onChange={(val) => {
+                          const nextGroup = String(val) === '__auto__' ? undefined : String(val)
+                          setProxyDelays({})
+                          setEditing({
+                            ...editing,
+                            defaultGroup: nextGroup,
+                            defaultProxy: undefined
+                          })
+                        }}
+                      >
+                        <Select.Trigger>
+                          <Select.Value className="truncate whitespace-nowrap">
+                            {editing.defaultGroup || '自动匹配 / GLOBAL'}
+                          </Select.Value>
+                          <Select.Indicator />
+                        </Select.Trigger>
+                        <Select.Popover>
+                          <ListBox>
+                            <ListBox.Item id="__auto__" textValue="自动匹配 / GLOBAL">
+                              自动匹配 / GLOBAL
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                            {selectGroups.map((g) => (
+                              <ListBox.Item key={g.name} id={g.name} textValue={g.name}>
+                                {g.name}
+                                <ListBox.ItemIndicator />
+                              </ListBox.Item>
+                            ))}
+                          </ListBox>
+                        </Select.Popover>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label className="block text-sm">默认节点（可选）</Label>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          isDisabled={testingDelays || candidateProxies.length === 0}
+                          className="h-6 px-2 text-xs"
+                          onPress={() => void handleTestCandidateProxies()}
+                        >
+                          {testingDelays ? (
+                            <Spinner size="sm" />
+                          ) : (
+                            <MdOutlineSpeed className="text-sm" />
+                          )}
+                          {testingDelays ? '测速中...' : '测速'}
+                        </Button>
+                      </div>
+                      <Select
+                        aria-label="默认节点"
+                        value={editing.defaultProxy || '__none__'}
+                        onChange={(val) =>
+                          setEditing({
+                            ...editing,
+                            defaultProxy: String(val) === '__none__' ? undefined : String(val)
+                          })
+                        }
+                      >
+                        <Select.Trigger>
+                          <Select.Value className="truncate whitespace-nowrap">
+                            {editing.defaultProxy
+                              ? `${editing.defaultProxy}${
+                                  proxyDelays[editing.defaultProxy] !== undefined
+                                    ? ` (${formatDelayLabel(proxyDelays[editing.defaultProxy])})`
+                                    : ''
+                                }`
+                              : '沿用订阅默认'}
+                          </Select.Value>
+                          <Select.Indicator />
+                        </Select.Trigger>
+                        <Select.Popover>
+                          <ListBox>
+                            <ListBox.Item id="__none__" textValue="沿用订阅默认">
+                              沿用订阅默认
+                              <ListBox.ItemIndicator />
+                            </ListBox.Item>
+                            {sortedCandidateProxies.map((proxyName) => {
+                              const delay = proxyDelays[proxyName]
+                              return (
+                                <ListBox.Item key={proxyName} id={proxyName} textValue={proxyName}>
+                                  <div className="flex w-full items-center justify-between gap-2 min-w-0">
+                                    <span className="truncate">{proxyName}</span>
+                                    {delay !== undefined && (
+                                      <span
+                                        className={`shrink-0 text-xs tabular-nums ${delayColorClass(delay)}`}
+                                      >
+                                        {formatDelayLabel(delay)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <ListBox.ItemIndicator />
+                                </ListBox.Item>
+                              )
+                            })}
+                          </ListBox>
+                        </Select.Popover>
+                      </Select>
+                    </div>
                   </div>
                   <div className="flex items-center justify-between py-1">
                     <Label className="text-sm">继承全局与订阅自带覆写</Label>

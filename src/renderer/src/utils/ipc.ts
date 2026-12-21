@@ -777,6 +777,12 @@ export async function instanceUpdateProxyProviders(id: string, name: string): Pr
   )
 }
 
+export async function getProfileProxyOptions(profileId: string): Promise<ProfileProxyOptions> {
+  return ipcErrorWrapper(
+    await window.electron.ipcRenderer.invoke('getProfileProxyOptions', profileId)
+  )
+}
+
 export async function getProcessDivertConfig(): Promise<ProcessDivertConfig> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getProcessDivertConfig'))
 }
@@ -797,6 +803,12 @@ export async function setProcessDivertEnabled(enabled: boolean): Promise<Process
 
 export async function getProcessDivertStatus(): Promise<ProcessDivertStatus> {
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getProcessDivertStatus'))
+}
+
+export async function scanExeInFolder(
+  dirPath?: string
+): Promise<{ folder: string; files: string[] } | undefined> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('scanExeInFolder', dirPath))
 }
 
 window.alert = alert
