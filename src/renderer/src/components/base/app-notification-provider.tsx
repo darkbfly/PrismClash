@@ -25,13 +25,16 @@ const AppNotificationProvider: React.FC = () => {
       dismissToastNotification(id)
     }
 
-    window.electron.ipcRenderer.on('app-notification', handleNotification)
-    window.electron.ipcRenderer.on('app-notification-dismiss', handleNotificationDismiss)
+    const offNotification = window.electron.ipcRenderer.on('app-notification', handleNotification)
+    const offDismiss = window.electron.ipcRenderer.on(
+      'app-notification-dismiss',
+      handleNotificationDismiss
+    )
     window.electron.ipcRenderer.send('app-notification-ready')
     return (): void => {
       setErrorDetailHandler(null)
-      window.electron.ipcRenderer.removeAllListeners('app-notification')
-      window.electron.ipcRenderer.removeAllListeners('app-notification-dismiss')
+      offNotification()
+      offDismiss()
     }
   }, [])
 

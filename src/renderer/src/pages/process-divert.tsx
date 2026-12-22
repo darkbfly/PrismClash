@@ -218,9 +218,9 @@ const ProcessDivert: React.FC = () => {
       void mutateStatus()
       void mutateAppConfig()
     }
-    window.electron.ipcRenderer.on('processDivertStatusUpdated', handler)
+    const off = window.electron.ipcRenderer.on('processDivertStatusUpdated', handler)
     return (): void => {
-      window.electron.ipcRenderer.removeListener('processDivertStatusUpdated', handler)
+      off()
     }
   }, [mutateStatus, mutateAppConfig])
 

@@ -130,7 +130,11 @@ func ioCompletionProcessor(h windows.Handle) {
 		var op *ioOperation
 		err := windows.GetQueuedCompletionStatus(h, &bytes, &key, (**windows.Overlapped)(unsafe.Pointer(&op)), windows.INFINITE)
 		if op == nil {
-			panic(err)
+			// Handle IOCP errors gracefully instead of panicking the privileged service process.
+			if err == windows.ERROR_ABANDONED_WAIT_0 || err == windows.ERROR_INVALID_HANDLE {
+				return
+			}
+			continue
 		}
 		op.ch <- ioResult{bytes, err}
 	}
@@ -251,7 +255,10 @@ func (d *deadlineHandler) set(deadline time.Time) error {
 
 	if d.timer != nil {
 		if !d.timer.Stop() {
-			<-d.channel
+			select {
+			case <-d.channel:
+			default:
+			}
 		}
 		d.timer = nil
 	}

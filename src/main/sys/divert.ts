@@ -40,13 +40,17 @@ function divertBinaryPath(): string {
   return path.join(resourcesFilesDir(), 'prismclash-divert.exe')
 }
 
+let cachedIsAdmin: boolean | null = null
+
 function checkIsAdmin(): boolean {
   if (process.platform !== 'win32') return false
+  if (cachedIsAdmin !== null) return cachedIsAdmin
   try {
-    return isRunningAsAdmin()
+    cachedIsAdmin = isRunningAsAdmin()
   } catch {
-    return false
+    cachedIsAdmin = false
   }
+  return cachedIsAdmin
 }
 
 export function isDivertAvailable(): boolean {
@@ -77,49 +81,68 @@ async function spawnSidecar(): Promise<SidecarRuntime> {
     }
   )
 
-  const ready = await new Promise<{ addr: string; pid: number }>((resolve, reject) => {
-    if (!child.stdout) {
-      reject(new Error('WinDivert Sidecar 标准输出不可用'))
-      return
-    }
-    const timer = setTimeout(() => {
-      reject(new Error('WinDivert Sidecar 启动超时'))
-    }, 8000)
-
-    const lines = createInterface({ input: child.stdout })
-    let stderrBuf = ''
-    child.stderr?.on('data', (chunk) => {
-      stderrBuf = `${stderrBuf}${chunk.toString()}`.slice(-2048)
-    })
-
-    const cleanup = (): void => {
-      clearTimeout(timer)
-      lines.close()
-    }
-
-    child.once('error', (err) => {
-      cleanup()
-      reject(err)
-    })
-
-    child.once('close', (code, signal) => {
-      cleanup()
-      reject(new Error(`WinDivert Sidecar 意外退出 (code=${code}, signal=${signal})${stderrBuf ? `\n${stderrBuf.trim()}` : ''}`))
-    })
-
-    lines.on('line', (line) => {
-      if (line.startsWith('READY ')) {
-        try {
-          const parsed = JSON.parse(line.slice(6)) as { addr: string; pid: number }
-          cleanup()
-          resolve(parsed)
-        } catch (err) {
-          cleanup()
-          reject(err)
-        }
+  let ready: { addr: string; pid: number }
+  try {
+    ready = await new Promise<{ addr: string; pid: number }>((resolve, reject) => {
+      if (!child.stdout) {
+        reject(new Error('WinDivert Sidecar 标准输出不可用'))
+        return
       }
+      let settled = false
+      const lines = createInterface({ input: child.stdout })
+      let stderrBuf = ''
+      const onStderr = (chunk: Buffer): void => {
+        stderrBuf = `${stderrBuf}${chunk.toString()}`.slice(-2048)
+      }
+      child.stderr?.on('data', onStderr)
+
+      const timer = setTimeout(() => {
+        finishReject(new Error('WinDivert Sidecar 启动超时'))
+      }, 8000)
+
+      const cleanup = (): void => {
+        clearTimeout(timer)
+        lines.close()
+        child.stderr?.off('data', onStderr)
+      }
+
+      const finishReject = (err: unknown): void => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(err)
+      }
+
+      child.once('error', (err) => {
+        finishReject(err)
+      })
+
+      child.once('close', (code, signal) => {
+        finishReject(
+          new Error(
+            `WinDivert Sidecar 意外退出 (code=${code}, signal=${signal})${stderrBuf ? `\n${stderrBuf.trim()}` : ''}`
+          )
+        )
+      })
+
+      lines.on('line', (line) => {
+        if (settled) return
+        if (line.startsWith('READY ')) {
+          try {
+            const parsed = JSON.parse(line.slice(6)) as { addr: string; pid: number }
+            settled = true
+            cleanup()
+            resolve(parsed)
+          } catch (err) {
+            finishReject(err)
+          }
+        }
+      })
     })
-  })
+  } catch (error) {
+    await stopChildProcess(child)
+    throw error
+  }
 
   const client = axios.create({
     baseURL: `http://${ready.addr}`,
@@ -344,6 +367,7 @@ export async function syncDivertFromConfig(): Promise<ProcessDivertStatus> {
       const msg = '需要管理员权限才能加载 WinDivert 驱动，请以管理员身份运行 PrismClash'
       lastError = msg
       await stopSidecarInternal()
+      emitStatus(await getDivertStatus())
       throw new Error(msg)
     }
 

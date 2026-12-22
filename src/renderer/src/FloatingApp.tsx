@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import MihomoIcon from './components/base/mihomo-icon'
 import { calcTraffic } from './utils/calc'
 import { showContextMenu, triggerMainWindow } from './utils/ipc'
@@ -26,19 +26,18 @@ const FloatingApp: React.FC = () => {
     return 5
   }, [upload, download])
 
-  const [rotation, setRotation] = useState(0)
+  const thumbRef = useRef<HTMLDivElement>(null)
+  const rotationRef = useRef(0)
 
   useEffect(() => {
-    if (!spinFloatingIcon) return
+    if (!spinFloatingIcon || spinSpeed === 0) return
 
     let animationFrameId: number
     const animate = (): void => {
-      setRotation((prev) => {
-        if (prev === 360) {
-          return 0
-        }
-        return prev + spinSpeed
-      })
+      rotationRef.current = (rotationRef.current + spinSpeed) % 360
+      if (thumbRef.current) {
+        thumbRef.current.style.transform = `rotate(${rotationRef.current}deg)`
+      }
       animationFrameId = requestAnimationFrame(animate)
     }
 
@@ -49,12 +48,12 @@ const FloatingApp: React.FC = () => {
   }, [spinSpeed, spinFloatingIcon])
 
   useEffect(() => {
-    window.electron.ipcRenderer.on('mihomoTraffic', async (_e, info: ControllerTraffic) => {
+    const off = window.electron.ipcRenderer.on('mihomoTraffic', (_e, info: ControllerTraffic) => {
       setUpload(info.up)
       setDownload(info.down)
     })
     return (): void => {
-      window.electron.ipcRenderer.removeAllListeners('mihomoTraffic')
+      off()
     }
   }, [])
 
@@ -63,6 +62,7 @@ const FloatingApp: React.FC = () => {
       <div className="floating-bg border border-divider flex rounded-full bg-content1 h-[calc(100%-2px)] w-[calc(100%-2px)]">
         <div className="flex justify-center items-center h-full aspect-square">
           <div
+            ref={thumbRef}
             onContextMenu={(e) => {
               e.preventDefault()
               showContextMenu()
@@ -70,14 +70,6 @@ const FloatingApp: React.FC = () => {
             onClick={() => {
               triggerMainWindow()
             }}
-            style={
-              spinFloatingIcon
-                ? {
-                    transform: `rotate(${rotation}deg)`,
-                    transition: 'transform 0.1s linear'
-                  }
-                : {}
-            }
             className={`app-nodrag cursor-pointer floating-thumb ${tunEnabled || sysProxyEnabled ? 'bg-primary' : 'bg-default'} hover:opacity-hover rounded-full h-[calc(100%-4px)] aspect-square`}
           >
             <MihomoIcon className="floating-icon text-primary-foreground h-full leading-full text-[22px] mx-auto" />

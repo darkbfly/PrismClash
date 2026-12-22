@@ -16,6 +16,7 @@ import {
 import { systemCoreOnlyBuild } from '../../shared/build-flags'
 import { instanceIpcPath, instanceWorkDir, mihomoCorePath } from '../utils/dirs'
 import { appendAppLog } from '../utils/log'
+import { removeInstanceAxios } from './mihomoApi'
 import { generateProfileForInstance } from './factory'
 import { stopChildProcess } from './process-control'
 import {
@@ -40,6 +41,7 @@ interface InstanceRuntime {
   logs: string[]
   stopping: boolean
   retryCount: number
+  restartTimer?: NodeJS.Timeout
   configFingerprint: string
 }
 
@@ -466,8 +468,14 @@ async function startInstanceInternal(config: PortInstanceConfig): Promise<void> 
         rt.status = 'starting'
         rt.error = msg
         emitStatusUpdate()
-        setTimeout(() => {
+        if (rt.restartTimer) {
+          clearTimeout(rt.restartTimer)
+        }
+        rt.restartTimer = setTimeout(() => {
+          rt.restartTimer = undefined
+          if (rt.stopping) return
           void serializeInstanceOp(config.id, async () => {
+            if (rt.stopping) return
             const latest = (await getPortInstances()).find((i) => i.id === config.id)
             if (latest?.enabled) {
               await startInstanceInternal(latest)
@@ -499,6 +507,10 @@ async function stopInstanceInternal(id: string): Promise<void> {
   const rt = instances.get(id)
   if (!rt) return
   rt.stopping = true
+  if (rt.restartTimer) {
+    clearTimeout(rt.restartTimer)
+    rt.restartTimer = undefined
+  }
   closeInstanceTrafficStream(rt)
   const child = rt.child
   if (rt.pid) {
@@ -576,6 +588,7 @@ export async function restartInstance(id: string): Promise<void> {
 export async function removeInstanceRuntime(id: string): Promise<void> {
   await stopInstance(id)
   instances.delete(id)
+  removeInstanceAxios(id)
   const dir = instanceWorkDir(id)
   if (existsSync(dir)) {
     await rm(dir, { recursive: true, force: true }).catch(() => {})

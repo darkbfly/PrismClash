@@ -21,7 +21,7 @@ import { parseYaml, stringifyYaml } from '../utils/yaml'
 import { copyFile, link, mkdir, readdir, writeFile } from 'fs/promises'
 import { deepMerge } from '../utils/merge'
 import vm from 'vm'
-import { existsSync, writeFileSync } from 'fs'
+import { existsSync } from 'fs'
 import path from 'path'
 
 let runtimeConfigStr: string,
@@ -451,11 +451,12 @@ async function runOverrideScript(
   script: string,
   item: OverrideItem
 ): Promise<MihomoConfig> {
+  const logLines: string[] = []
   const log = (type: string, data: string, flag = 'a'): void => {
-    writeFileSync(overridePath(item.id, 'log'), `[${type}] ${data}\n`, {
-      encoding: 'utf-8',
-      flag
-    })
+    if (flag === 'w') {
+      logLines.length = 0
+    }
+    logLines.push(`[${type}] ${data}\n`)
   }
   try {
     const b64d = (str: string): string => Buffer.from(str, 'base64').toString('utf-8')
@@ -494,6 +495,10 @@ async function runOverrideScript(
   } catch (e) {
     log('exception', `脚本执行失败：${e}`)
     return profile
+  } finally {
+    if (logLines.length > 0) {
+      await writeFile(overridePath(item.id, 'log'), logLines.join(''), 'utf-8').catch(() => {})
+    }
   }
 }
 

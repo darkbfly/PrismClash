@@ -19,6 +19,7 @@ func DialSOCKS5TCPHost(proxyAddr, targetHost string, targetIP net.IP, targetPort
 	if err != nil {
 		return nil, err
 	}
+	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
 
 	if err := socks5Handshake(conn); err != nil {
 		_ = conn.Close()
@@ -40,6 +41,7 @@ func DialSOCKS5TCPHost(proxyAddr, targetHost string, targetIP net.IP, targetPort
 		_ = conn.Close()
 		return nil, err
 	}
+	_ = conn.SetDeadline(time.Time{})
 	return conn, nil
 }
 
@@ -88,6 +90,7 @@ func StartSOCKS5UDPAssociate(proxyAddr string) (net.Conn, *net.UDPAddr, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
 	if err := socks5Handshake(conn); err != nil {
 		_ = conn.Close()
 		return nil, nil, err
@@ -153,6 +156,7 @@ func StartSOCKS5UDPAssociate(proxyAddr string) (net.Conn, *net.UDPAddr, error) {
 		host, _, _ := net.SplitHostPort(proxyAddr)
 		bindIP = net.ParseIP(host)
 	}
+	_ = conn.SetDeadline(time.Time{})
 	return conn, &net.UDPAddr{IP: bindIP, Port: int(bindPort)}, nil
 }
 

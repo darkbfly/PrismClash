@@ -6,6 +6,7 @@ import { useGroups } from './hooks/use-groups'
 import { mihomoChangeProxy, mihomoGroupDelay, mihomoCloseConnections } from './utils/ipc'
 import { useAppConfig } from './hooks/use-app-config'
 import { calcTraffic } from './utils/calc'
+import { notify } from './utils/notification'
 
 interface TrafficData {
   up: number
@@ -21,11 +22,11 @@ const TrayMenuApp: React.FC = () => {
   const [testingGroup, setTestingGroup] = useState<string | null>(null)
 
   useEffect(() => {
-    window.electron.ipcRenderer.on('mihomoTraffic', (_e, info: TrafficData) => {
+    const off = window.electron.ipcRenderer.on('mihomoTraffic', (_e, info: TrafficData) => {
       setTraffic(info)
     })
     return () => {
-      window.electron.ipcRenderer.removeAllListeners('mihomoTraffic')
+      off()
     }
   }, [])
 
@@ -43,7 +44,7 @@ const TrayMenuApp: React.FC = () => {
       await mihomoGroupDelay(groupName, testUrl)
       mutate()
     } catch (e) {
-      // ignore
+      notify(e, { variant: 'danger' })
     } finally {
       setTestingGroup(null)
     }
@@ -57,7 +58,7 @@ const TrayMenuApp: React.FC = () => {
       }
       mutate()
     } catch (e) {
-      // ignore
+      notify(e, { variant: 'danger' })
     }
   }
 

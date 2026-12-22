@@ -54,6 +54,10 @@ export function getInstanceAxios(instanceId: string): AxiosInstance {
   return client
 }
 
+export function removeInstanceAxios(instanceId: string): void {
+  instanceAxiosMap.delete(instanceId)
+}
+
 function isWebSocketActive(ws: WebSocket | null): boolean {
   return ws?.readyState === WebSocket.OPEN || ws?.readyState === WebSocket.CONNECTING
 }
@@ -362,10 +366,10 @@ const mihomoTraffic = async (): Promise<void> => {
   mihomoTrafficWs = ws
 
   ws.onmessage = async (e): Promise<void> => {
-    const data = e.data as string
-    const json = JSON.parse(data) as ControllerTraffic
-    trafficRetry = 10
     try {
+      const data = e.data as string
+      const json = JSON.parse(data) as ControllerTraffic
+      trafficRetry = 10
       mainWindow?.webContents.send('mihomoTraffic', json)
       if (process.platform !== 'linux') {
         tray?.setToolTip(

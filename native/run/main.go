@@ -49,7 +49,11 @@ func run() error {
 	}
 	content := strings.TrimSpace(string(contentBytes))
 
-	cmd := exec.Command(args[1], content)
+	var cmdArgs []string
+	if content != "" {
+		cmdArgs = append(cmdArgs, content)
+	}
+	cmd := exec.Command(args[1], cmdArgs...)
 	err = cmd.Start()
 	if err != nil {
 		errorMessage := "Failed to start program\n" + args[1] + "\n" + err.Error() + "\n请尝试以管理员权限启动软件"

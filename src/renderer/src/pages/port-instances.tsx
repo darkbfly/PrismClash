@@ -254,9 +254,9 @@ const PortInstances: React.FC = () => {
     const handler = (): void => {
       void mutateStatuses()
     }
-    window.electron.ipcRenderer.on('portInstancesStatusUpdated', handler)
+    const off = window.electron.ipcRenderer.on('portInstancesStatusUpdated', handler)
     return (): void => {
-      window.electron.ipcRenderer.removeListener('portInstancesStatusUpdated', handler)
+      off()
     }
   }, [mutateStatuses])
 

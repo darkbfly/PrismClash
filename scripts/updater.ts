@@ -12,15 +12,11 @@ const latest = {
   changelog
 }
 
-if (process.env.SKIP_CHANGELOG !== '1') {
-  changelog += '\n### 下载地址：\n\n#### Windows10/11：\n\n'
-  changelog += `- 安装版：[64 位](${downloadUrl}/prismclash-windows-${version}-x64-setup.exe) | [ARM64](${downloadUrl}/prismclash-windows-${version}-arm64-setup.exe)\n\n`
-  changelog += '\n#### macOS 13+:\n\n'
-  changelog += `- PKG：[Intel](${downloadUrl}/prismclash-macos-${version}-x64.pkg) | [Apple Silicon](${downloadUrl}/prismclash-macos-${version}-arm64.pkg)\n\n`
-  changelog += '\n#### Linux:\n\n'
-  changelog += `- DEB：[64 位](${downloadUrl}/prismclash-linux-${version}-amd64.deb) | [ARM64](${downloadUrl}/prismclash-linux-${version}-arm64.deb) | [loong64](${downloadUrl}/prismclash-linux-${version}-loong64.deb)\n\n`
-  changelog += `- RPM：[64 位](${downloadUrl}/prismclash-linux-${version}-x86_64.rpm) | [ARM64](${downloadUrl}/prismclash-linux-${version}-aarch64.rpm) | [loong64](${downloadUrl}/prismclash-linux-${version}-loongarch64.rpm)\n\n`
-  changelog += `- PACMAN：[64 位](${downloadUrl}/prismclash-linux-${version}-x64.pkg.tar.zst) | [ARM64](${downloadUrl}/prismclash-linux-${version}-aarch64.pkg.tar.zst) | [loong64](${downloadUrl}/prismclash-linux-${version}-loong64.pkg.tar.zst)`
+const downloadSectionHeader = '### 下载地址：'
+if (process.env.SKIP_CHANGELOG !== '1' && !changelog.includes(downloadSectionHeader)) {
+  changelog += `\n${downloadSectionHeader}\n\n#### Windows 10/11：\n\n`
+  changelog += `- 安装版：[64 位](${downloadUrl}/prismclash-windows-${version}-x64-setup.exe)\n`
+  changelog += `- 便携版：[64 位](${downloadUrl}/prismclash-windows-${version}-x64-portable.7z)\n`
 }
 writeFileSync('latest.yml', yaml.stringify(latest))
 writeFileSync('changelog.md', changelog)

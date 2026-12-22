@@ -40,9 +40,9 @@ const ProcessDivertCard: React.FC<Props> = ({ iconOnly, expanded }) => {
       void mutate()
       void mutateAppConfig()
     }
-    window.electron.ipcRenderer.on('processDivertStatusUpdated', handler)
+    const off = window.electron.ipcRenderer.on('processDivertStatusUpdated', handler)
     return (): void => {
-      window.electron.ipcRenderer.removeListener('processDivertStatusUpdated', handler)
+      off()
     }
   }, [mutate, mutateAppConfig])
 

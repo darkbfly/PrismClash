@@ -60,11 +60,16 @@ jobs:
           merge-multiple: true
 
       - name: Delete Current Rolling Assets
-        uses: 8Mi-Tech/delete-release-assets-action@main
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          tag: ${{ needs.prepare.outputs.tag }}
-          deleteOnlyFromDrafts: false
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        shell: bash
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release view "$TAG" --json assets -q '.assets[].name' | while IFS= read -r asset; do
+              [ -n "$asset" ] && gh release delete-asset "$TAG" "$asset" --yes
+            done
+          fi
 
       - name: Move Rolling Tag
         uses: richardsimko/update-tag@v1

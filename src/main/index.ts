@@ -203,16 +203,21 @@ app.whenReady().then(async () => {
         await initialWindowDisplayPromise
       }
       const [startPromise] = await startCore()
-      startPromise.then(async () => {
-        await initProfileUpdater()
-      })
+      startPromise
+        .then(async () => {
+          await initProfileUpdater()
+        })
+        .catch((e) => {
+          void appendAppLog(`[Startup]: initProfileUpdater failed: ${e}\n`).catch(() => {})
+        })
       coreStarted = true
+    } catch (e) {
+      void showNotification({ title: '内核启动出错', body: `${e}`, variant: 'danger' })
+    } finally {
       initDivertWatchers()
       void syncAllInstances()
         .then(() => syncDivertFromConfig())
         .catch(() => {})
-    } catch (e) {
-      void showNotification({ title: '内核启动出错', body: `${e}`, variant: 'danger' })
     }
   })()
 
@@ -230,11 +235,15 @@ app.whenReady().then(async () => {
   }
 
   runStartupTask('ui extras', Promise.all(uiTasks))
-  coreStartPromise.then(() => {
-    if (coreStarted) {
-      mainWindow?.webContents.send('core-started')
-    }
-  })
+  coreStartPromise
+    .then(() => {
+      if (coreStarted) {
+        mainWindow?.webContents.send('core-started')
+      }
+    })
+    .catch((e) => {
+      void appendAppLog(`[Startup]: coreStartPromise failed: ${e}\n`).catch(() => {})
+    })
 
   app.on('activate', function () {
     // On macOS it's common to re-create a window in the app when the

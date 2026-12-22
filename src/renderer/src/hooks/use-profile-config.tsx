@@ -83,11 +83,11 @@ export const ProfileConfigProvider: React.FC<{ children: ReactNode }> = ({ child
   }
 
   useEffect(() => {
-    window.electron.ipcRenderer.on('profileConfigUpdated', () => {
+    const off = window.electron.ipcRenderer.on('profileConfigUpdated', () => {
       mutateProfileConfig()
     })
     return (): void => {
-      window.electron.ipcRenderer.removeAllListeners('profileConfigUpdated')
+      off()
     }
   }, [])
 

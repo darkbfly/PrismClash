@@ -32,9 +32,9 @@ const PortInstanceCard: React.FC<Props> = ({ iconOnly, expanded }) => {
     const handler = (): void => {
       void mutate()
     }
-    window.electron.ipcRenderer.on('portInstancesStatusUpdated', handler)
+    const off = window.electron.ipcRenderer.on('portInstancesStatusUpdated', handler)
     return (): void => {
-      window.electron.ipcRenderer.removeListener('portInstancesStatusUpdated', handler)
+      off()
     }
   }, [mutate])
 

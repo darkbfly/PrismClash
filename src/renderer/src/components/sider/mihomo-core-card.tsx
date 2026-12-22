@@ -115,10 +115,10 @@ const MihomoCoreCard: React.FC<Props> = (props) => {
                     await new Promise((resolve) => {
                       setTimeout(resolve, 2000)
                     })
-                    setRestarting(false)
                   } catch (e) {
                     notify(e, { variant: 'danger' })
                   } finally {
+                    setRestarting(false)
                     mutate()
                   }
                 }}

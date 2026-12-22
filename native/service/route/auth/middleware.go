@@ -162,13 +162,18 @@ func authenticateV2(r *http.Request, km *KeyManager) error {
 	return nil
 }
 
+const maxAuthBodyBytes = 16 << 20 // 16 MiB
+
 func hashRequestBody(r *http.Request) (string, error) {
 	var body []byte
 
 	if r.Body != nil {
-		rawBody, err := io.ReadAll(r.Body)
+		rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxAuthBodyBytes+1))
 		if err != nil {
 			return "", fmt.Errorf("读取请求体失败： %w", err)
+		}
+		if len(rawBody) > maxAuthBodyBytes {
+			return "", fmt.Errorf("请求体超过限制 (%d bytes)", maxAuthBodyBytes)
 		}
 		body = rawBody
 		r.Body = io.NopCloser(bytes.NewReader(rawBody))

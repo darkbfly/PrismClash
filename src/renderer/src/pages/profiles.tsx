@@ -185,17 +185,20 @@ const Profiles: React.FC = () => {
   }
 
   useEffect(() => {
-    pageRef.current?.addEventListener('dragover', (e) => {
+    const el = pageRef.current
+    if (!el) return
+    let processingDrop = false
+
+    const handleDragOver = (e: DragEvent): void => {
       e.preventDefault()
       e.stopPropagation()
       setFileOver(true)
-    })
-    pageRef.current?.addEventListener('dragleave', (e) => {
+    }
+    const handleDragLeave = (e: DragEvent): void => {
       e.preventDefault()
       e.stopPropagation()
-      const rect = pageRef.current?.getBoundingClientRect()
+      const rect = el.getBoundingClientRect()
       if (
-        rect &&
         e.clientX >= rect.left &&
         e.clientX <= rect.right &&
         e.clientY >= rect.top &&
@@ -203,60 +206,70 @@ const Profiles: React.FC = () => {
       )
         return
       setFileOver(false)
-    })
-    pageRef.current?.addEventListener('drop', async (event) => {
+    }
+    const handleDrop = async (event: DragEvent): Promise<void> => {
       event.preventDefault()
       event.stopPropagation()
-      const dataTransfer = event.dataTransfer
-      const file = dataTransfer?.files[0]
-      if (file) {
-        if (
-          file.name.endsWith('.yml') ||
-          file.name.endsWith('.yaml') ||
-          file.name.endsWith('.json') ||
-          file.name.endsWith('.jsonc') ||
-          file.name.endsWith('.json5') ||
-          file.name.endsWith('.txt')
-        ) {
-          try {
-            const path = window.api.webUtils.getPathForFile(file)
-            const content = await readTextFile(path)
-            await addProfileItem({ name: file.name, type: 'local', file: content })
-          } catch (e) {
-            notify('文件导入失败' + e, { variant: 'danger' })
+      if (processingDrop) return
+      processingDrop = true
+      try {
+        const dataTransfer = event.dataTransfer
+        const file = dataTransfer?.files[0]
+        if (file) {
+          if (
+            file.name.endsWith('.yml') ||
+            file.name.endsWith('.yaml') ||
+            file.name.endsWith('.json') ||
+            file.name.endsWith('.jsonc') ||
+            file.name.endsWith('.json5') ||
+            file.name.endsWith('.txt')
+          ) {
+            try {
+              const path = window.api.webUtils.getPathForFile(file)
+              const content = await readTextFile(path)
+              await addProfileItem({ name: file.name, type: 'local', file: content })
+            } catch (e) {
+              notify('文件导入失败' + e, { variant: 'danger' })
+            }
+          } else {
+            notify('不支持的文件类型', { variant: 'danger' })
           }
         } else {
-          notify('不支持的文件类型', { variant: 'danger' })
+          const droppedUrl =
+            dataTransfer
+              ?.getData('text/uri-list')
+              .split(/\r?\n/)
+              .find((value) => value && !value.startsWith('#')) ||
+            dataTransfer?.getData('text/plain').trim()
+          try {
+            const urlObj = new URL(droppedUrl || '')
+            if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') throw new Error()
+            setEditingItem({
+              id: '',
+              name: '',
+              type: 'remote',
+              url: droppedUrl,
+              useProxy: false,
+              autoUpdate: true
+            })
+            setShowEditModal(true)
+          } catch {
+            notify('未检测到有效的订阅链接', { variant: 'danger' })
+          }
         }
-      } else {
-        const droppedUrl =
-          dataTransfer
-            ?.getData('text/uri-list')
-            .split(/\r?\n/)
-            .find((value) => value && !value.startsWith('#')) ||
-          dataTransfer?.getData('text/plain').trim()
-        try {
-          const urlObj = new URL(droppedUrl || '')
-          if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') throw new Error()
-          setEditingItem({
-            id: '',
-            name: '',
-            type: 'remote',
-            url: droppedUrl,
-            useProxy: false,
-            autoUpdate: true
-          })
-          setShowEditModal(true)
-        } catch {
-          notify('未检测到有效的订阅链接', { variant: 'danger' })
-        }
+      } finally {
+        processingDrop = false
+        setFileOver(false)
       }
-      setFileOver(false)
-    })
+    }
+
+    el.addEventListener('dragover', handleDragOver)
+    el.addEventListener('dragleave', handleDragLeave)
+    el.addEventListener('drop', handleDrop)
     return (): void => {
-      pageRef.current?.removeEventListener('dragover', () => {})
-      pageRef.current?.removeEventListener('dragleave', () => {})
-      pageRef.current?.removeEventListener('drop', () => {})
+      el.removeEventListener('dragover', handleDragOver)
+      el.removeEventListener('dragleave', handleDragLeave)
+      el.removeEventListener('drop', handleDrop)
     }
   }, [])
 
@@ -276,16 +289,19 @@ const Profiles: React.FC = () => {
             isIconOnly
             onPress={async () => {
               setUpdating(true)
-              for (const item of itemsArray) {
-                if (item.id === current) continue
-                if (item.type !== 'remote') continue
-                await addProfileItem(item)
+              try {
+                for (const item of itemsArray) {
+                  if (item.id === current) continue
+                  if (item.type !== 'remote') continue
+                  await addProfileItem(item)
+                }
+                const currentItem = itemsArray.find((item) => item.id === current)
+                if (currentItem && currentItem.type === 'remote') {
+                  await addProfileItem(currentItem)
+                }
+              } finally {
+                setUpdating(false)
               }
-              const currentItem = itemsArray.find((item) => item.id === current)
-              if (currentItem && currentItem.type === 'remote') {
-                await addProfileItem(currentItem)
-              }
-              setUpdating(false)
             }}
             variant="ghost"
             data-color="default"
@@ -576,11 +592,14 @@ const Profiles: React.FC = () => {
                   switching={switching}
                   onClick={async () => {
                     setSwitching(true)
-                    await changeCurrentProfile(item.id)
-                    await new Promise((resolve) => {
-                      setTimeout(resolve, 500)
-                    })
-                    setSwitching(false)
+                    try {
+                      await changeCurrentProfile(item.id)
+                      await new Promise((resolve) => {
+                        setTimeout(resolve, 500)
+                      })
+                    } finally {
+                      setSwitching(false)
+                    }
                   }}
                 />
               ))}

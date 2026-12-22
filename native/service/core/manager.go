@@ -484,6 +484,7 @@ func (cm *CoreManager) monitorPID(stopChan <-chan struct{}) {
 			if !exists && cm.isRunning.Load() {
 				log.Printf("核心进程已终止 (PID: %d)", pid)
 				cm.handleProcessExit()
+				return
 			}
 		case <-stopChan:
 			return

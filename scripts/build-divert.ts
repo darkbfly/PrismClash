@@ -34,6 +34,12 @@ execFileSync('go', ['build', '-trimpath', '-ldflags', '-s -w', '-o', outExe, '.'
   }
 })
 
+if (goArch !== 'amd64') {
+  throw new Error(
+    `[build-divert]: Unsupported target arch "${goArch}" for bundled WinDivert64.sys (only amd64 assets are present)`
+  )
+}
+
 for (const assetName of ['WinDivert.dll', 'WinDivert64.sys']) {
   const src = path.join(assetsDir, assetName)
   const dst = path.join(outFilesDir, assetName)

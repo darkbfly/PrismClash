@@ -15,6 +15,7 @@ type UDPSessionKey struct {
 }
 
 type udpSession struct {
+	mu         sync.Mutex
 	key        UDPSessionKey
 	ruleID     string
 	srcIP      net.IP
@@ -75,8 +76,11 @@ func (r *UDPRelay) RuleSessionCounts() map[string]int {
 	defer r.mu.Unlock()
 	out := make(map[string]int)
 	for _, s := range r.sessions {
-		if s.ruleID != "" {
-			out[s.ruleID]++
+		s.mu.Lock()
+		rid := s.ruleID
+		s.mu.Unlock()
+		if rid != "" {
+			out[rid]++
 		}
 	}
 	return out
@@ -99,15 +103,19 @@ func (r *UDPRelay) Forward(
 	if err != nil {
 		return err
 	}
+	sess.mu.Lock()
 	if ruleID != "" {
 		sess.ruleID = ruleID
 	}
+	effectiveRuleID := sess.ruleID
 	sess.addrData = addrData
 	sess.lastActive = time.Now()
+	sess.mu.Unlock()
+
 	pkt := EncodeSOCKS5UDPPacket(dstIP, dstPort, payload)
 	_, err = sess.udpConn.Write(pkt)
-	if err == nil && r.onTraffic != nil && sess.ruleID != "" {
-		r.onTraffic(sess.ruleID, uint64(len(payload)), 0)
+	if err == nil && r.onTraffic != nil && effectiveRuleID != "" {
+		r.onTraffic(effectiveRuleID, uint64(len(payload)), 0)
 	}
 	return err
 }
@@ -168,28 +176,43 @@ func (r *UDPRelay) getOrCreateSession(
 }
 
 func (r *UDPRelay) readLoop(s *udpSession) {
+	defer func() {
+		r.mu.Lock()
+		if cur, ok := r.sessions[s.key]; ok && cur == s {
+			delete(r.sessions, s.key)
+		}
+		r.mu.Unlock()
+		_ = s.udpConn.Close()
+		_ = s.tcpCtrl.Close()
+	}()
+
 	buf := make([]byte, 64*1024)
 	for {
 		n, err := s.udpConn.Read(buf)
 		if err != nil {
 			return
 		}
+		s.mu.Lock()
 		s.lastActive = time.Now()
+		rid := s.ruleID
+		addrData := s.addrData
+		s.mu.Unlock()
+
 		srcIP, srcPort, payload, err := DecodeSOCKS5UDPPacket(buf[:n])
 		if err != nil {
 			log.Printf("[udp-relay] decode failed: %v", err)
 			continue
 		}
 
-		if r.onTraffic != nil && s.ruleID != "" {
-			r.onTraffic(s.ruleID, 0, uint64(len(payload)))
+		if r.onTraffic != nil && rid != "" {
+			r.onTraffic(rid, 0, uint64(len(payload)))
 		}
 		r.mu.Lock()
 		cb := r.onReturn
 		r.mu.Unlock()
 		if cb != nil {
 			inboundPkt := BuildInboundUDPPacket(s.key.IsIPv6, srcIP, s.srcIP, srcPort, s.key.SrcPort, payload)
-			cb(s.key.IsIPv6, inboundPkt, s.addrData)
+			cb(s.key.IsIPv6, inboundPkt, addrData)
 		}
 	}
 }
@@ -205,7 +228,10 @@ func (r *UDPRelay) gcLoop(stopCh <-chan struct{}) {
 			cutoff := time.Now().Add(-2 * time.Minute)
 			r.mu.Lock()
 			for k, s := range r.sessions {
-				if s.lastActive.Before(cutoff) {
+				s.mu.Lock()
+				expired := s.lastActive.Before(cutoff)
+				s.mu.Unlock()
+				if expired {
 					_ = s.udpConn.Close()
 					_ = s.tcpCtrl.Close()
 					delete(r.sessions, k)

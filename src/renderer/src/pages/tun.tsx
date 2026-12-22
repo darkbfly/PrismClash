@@ -7,7 +7,7 @@ import EditableList from '@renderer/components/base/base-list-editor'
 import { useControledMihomoConfig } from '@renderer/hooks/use-controled-mihomo-config'
 import { restartCore, setupFirewall } from '@renderer/utils/ipc'
 import { platform } from '@renderer/utils/init'
-import React, { Key, useState } from 'react'
+import React, { Key, useEffect, useState } from 'react'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
 import { notify } from '@renderer/utils/notification'
 
@@ -46,6 +46,34 @@ const Tun: React.FC = () => {
     originSetValues(v)
     setChanged(true)
   }
+
+  useEffect(() => {
+    if (changed) return
+    originSetValues({
+      device,
+      stack,
+      autoRoute,
+      autoRedirect,
+      autoDetectInterface,
+      dnsHijack,
+      strictRoute,
+      routeExcludeAddress,
+      disableIcmpForwarding,
+      mtu: Math.min(Math.max(mtu || 1500, 1), 65535)
+    })
+  }, [
+    changed,
+    device,
+    stack,
+    autoRoute,
+    autoRedirect,
+    autoDetectInterface,
+    dnsHijack,
+    strictRoute,
+    routeExcludeAddress,
+    disableIcmpForwarding,
+    mtu
+  ])
 
   const onSave = async (patch: Partial<MihomoConfig>): Promise<void> => {
     await patchControledMihomoConfig(patch)

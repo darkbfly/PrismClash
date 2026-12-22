@@ -119,5 +119,5 @@ pacman:
     - util-linux-libs
     - libsecret
   artifactName: ${name}-linux-${version}-${arch}.pkg.tar.zst
-npmRebuild: true
+npmRebuild: false
 publish: []

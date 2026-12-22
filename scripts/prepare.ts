@@ -49,17 +49,17 @@ const MIHOMO_ALPHA_MAP = {
 
 // Fetch the latest alpha release version from the version.txt file
 async function getLatestAlphaVersion() {
-  try {
-    const response = await fetch(MIHOMO_ALPHA_VERSION_URL, {
-      method: 'GET'
-    })
-    const v = await response.text()
-    MIHOMO_ALPHA_VERSION = v.trim() // Trim to remove extra whitespaces
-    console.log(`Latest alpha version: ${MIHOMO_ALPHA_VERSION}`)
-  } catch (error) {
-    console.error('Error fetching latest alpha version:', getErrorMessage(error))
-    process.exit(1)
+  const response = await fetch(MIHOMO_ALPHA_VERSION_URL, {
+    method: 'GET'
+  })
+  if (!response.ok) {
+    throw new Error(
+      `Failed to fetch latest alpha version: ${response.status} ${response.statusText}`
+    )
   }
+  const v = await response.text()
+  MIHOMO_ALPHA_VERSION = v.trim()
+  console.log(`Latest alpha version: ${MIHOMO_ALPHA_VERSION}`)
 }
 
 /* ======= mihomo release ======= */
@@ -81,17 +81,17 @@ const MIHOMO_MAP = {
 
 // Fetch the latest release version from the version.txt file
 async function getLatestReleaseVersion() {
-  try {
-    const response = await fetch(MIHOMO_VERSION_URL, {
-      method: 'GET'
-    })
-    const v = await response.text()
-    MIHOMO_VERSION = v.trim() // Trim to remove extra whitespaces
-    console.log(`Latest release version: ${MIHOMO_VERSION}`)
-  } catch (error) {
-    console.error('Error fetching latest release version:', getErrorMessage(error))
-    process.exit(1)
+  const response = await fetch(MIHOMO_VERSION_URL, {
+    method: 'GET'
+  })
+  if (!response.ok) {
+    throw new Error(
+      `Failed to fetch latest release version: ${response.status} ${response.statusText}`
+    )
   }
+  const v = await response.text()
+  MIHOMO_VERSION = v.trim()
+  console.log(`Latest release version: ${MIHOMO_VERSION}`)
 }
 
 /*
@@ -223,10 +223,10 @@ async function resolveSidecar(binInfo: SidecarInfo) {
     }
   } catch (err) {
     // 需要删除文件
-    fs.rmSync(sidecarPath)
+    fs.rmSync(sidecarPath, { force: true })
     throw err
   } finally {
-    fs.rmSync(tempDir, { recursive: true })
+    fs.rmSync(tempDir, { recursive: true, force: true })
   }
 }
 
@@ -262,6 +262,9 @@ async function downloadFile(url: string | URL | Request, path: fs.PathOrFileDesc
     method: 'GET',
     headers: { 'Content-Type': 'application/octet-stream' }
   })
+  if (!response.ok) {
+    throw new Error(`Download failed (${response.status} ${response.statusText}): ${url}`)
+  }
   const buffer = await response.arrayBuffer()
   fs.writeFileSync(path, new Uint8Array(buffer))
 
@@ -456,7 +459,12 @@ const tasks: Task[] = [
 ]
 
 if (systemCoreOnlyBuild) {
-  tasks.splice(0, 2)
+  const skippedNames = new Set(['mihomo-alpha', 'mihomo'])
+  for (let i = tasks.length - 1; i >= 0; i--) {
+    if (skippedNames.has(tasks[i].name)) {
+      tasks.splice(i, 1)
+    }
+  }
   console.log('[INFO]: System-core-only build: skipping mihomo downloads')
 }
 
@@ -479,5 +487,4 @@ async function runTask(): Promise<void> {
   return runTask()
 }
 
-runTask()
-runTask()
+await Promise.all([runTask(), runTask()])
