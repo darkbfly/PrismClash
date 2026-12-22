@@ -2,11 +2,13 @@ import { Accordion, Button, Card, Chip, Modal, Spinner } from '@heroui/react'
 import React, { useMemo, useState } from 'react'
 import { MdOutlineSpeed } from 'react-icons/md'
 import useSWR from 'swr'
+import { useAppConfig } from '@renderer/hooks/use-app-config'
 import {
   instanceChangeProxy,
   instanceGroupDelay,
   instanceGroups,
-  instanceProxyDelay
+  instanceProxyDelay,
+  savePortInstances
 } from '@renderer/utils/ipc'
 import { notify } from '@renderer/utils/notification'
 
@@ -29,6 +31,7 @@ function delayToneClass(delay: number | undefined): string {
 }
 
 const InstanceProxiesDrawer: React.FC<Props> = ({ instance, onClose }) => {
+  const { appConfig, mutateAppConfig } = useAppConfig()
   const {
     data: groups = [],
     isLoading,
@@ -40,15 +43,62 @@ const InstanceProxiesDrawer: React.FC<Props> = ({ instance, onClose }) => {
   })
   const [testingGroup, setTestingGroup] = useState<string | null>(null)
   const [testingProxy, setTestingProxy] = useState<string | null>(null)
+  const [switchingKey, setSwitchingKey] = useState<string | null>(null)
+  const [pendingDefault, setPendingDefault] = useState<{ group: string; proxy: string } | null>(
+    null
+  )
+  const [savingDefault, setSavingDefault] = useState(false)
+
+  const currentSaved = useMemo(() => {
+    const latest = appConfig?.portInstances?.find((item) => item.id === instance.id) ?? instance
+    return {
+      group: latest.defaultGroup || '',
+      proxy: latest.defaultProxy || ''
+    }
+  }, [appConfig?.portInstances, instance])
+
+  const hasUnsavedChanges =
+    pendingDefault !== null &&
+    (pendingDefault.group !== currentSaved.group || pendingDefault.proxy !== currentSaved.proxy)
 
   const defaultExpanded = useMemo(() => groups.slice(0, 2).map((g) => g.name), [groups])
 
   const handleSelectProxy = async (groupName: string, proxyName: string): Promise<void> => {
+    const key = `${groupName}::${proxyName}`
+    setSwitchingKey(key)
     try {
       await instanceChangeProxy(instance.id, groupName, proxyName)
+      setPendingDefault({ group: groupName, proxy: proxyName })
       await mutate()
     } catch (e) {
       notify(e, { variant: 'danger' })
+    } finally {
+      setSwitchingKey(null)
+    }
+  }
+
+  const handleSaveDefault = async (): Promise<void> => {
+    if (!pendingDefault) return
+    setSavingDefault(true)
+    try {
+      const currentList = appConfig?.portInstances ?? []
+      if (currentList.some((item) => item.id === instance.id)) {
+        const nextList = currentList.map((item) =>
+          item.id === instance.id
+            ? { ...item, defaultGroup: pendingDefault.group, defaultProxy: pendingDefault.proxy }
+            : item
+        )
+        await savePortInstances(nextList)
+        await mutateAppConfig()
+      }
+      setPendingDefault(null)
+      notify(`已保存默认节点：${pendingDefault.group} → ${pendingDefault.proxy}`, {
+        variant: 'success'
+      })
+    } catch (e) {
+      notify(e, { variant: 'danger' })
+    } finally {
+      setSavingDefault(false)
     }
   }
 
@@ -158,6 +208,9 @@ const InstanceProxiesDrawer: React.FC<Props> = ({ instance, onClose }) => {
                             {group.all.map((member) => {
                               const selected = group.now === member.name
                               const delay = getLatestDelay(member)
+                              const isMemberTesting =
+                                testingGroup === group.name || testingProxy === member.name
+                              const isSwitching = switchingKey === `${group.name}::${member.name}`
                               return (
                                 <Card
                                   key={member.name}
@@ -171,23 +224,29 @@ const InstanceProxiesDrawer: React.FC<Props> = ({ instance, onClose }) => {
                                     <div className="flex items-center justify-between gap-2">
                                       <button
                                         type="button"
+                                        disabled={isSwitching}
                                         className="min-w-0 flex-1 text-left"
                                         onClick={() => void handleSelectProxy(group.name, member.name)}
                                       >
                                         <div className="truncate text-base font-medium">
                                           {member.name}
                                         </div>
-                                        <div className="text-sm text-default-500">{member.type}</div>
+                                        <div className="text-sm text-default-500">
+                                          {isSwitching ? '切换中...' : member.type}
+                                        </div>
                                       </button>
                                       <Button
                                         size="sm"
                                         variant="ghost"
-                                        isDisabled={testingProxy === member.name}
-                                        className={`h-6 min-w-12 px-1.5 text-xs ${delayToneClass(delay)}`}
+                                        isDisabled={isMemberTesting}
+                                        className={`h-6 min-w-16 px-1.5 text-xs ${isMemberTesting ? 'text-default-500' : delayToneClass(delay)}`}
                                         onPress={() => void handleTestProxy(member, group.testUrl)}
                                       >
-                                        {testingProxy === member.name ? (
-                                          <Spinner size="sm" />
+                                        {isMemberTesting ? (
+                                          <span className="inline-flex items-center gap-1">
+                                            <Spinner size="sm" />
+                                            <span>测速中</span>
+                                          </span>
                                         ) : delay === undefined ? (
                                           '测速'
                                         ) : delay === 0 ? (
@@ -209,10 +268,27 @@ const InstanceProxiesDrawer: React.FC<Props> = ({ instance, onClose }) => {
                 </Accordion>
               )}
             </Modal.Body>
-            <Modal.Footer>
-              <Button variant="secondary" onPress={onClose}>
-                关闭
-              </Button>
+            <Modal.Footer className="flex items-center justify-between gap-2">
+              <div className="min-w-0 text-xs text-default-500 truncate">
+                {hasUnsavedChanges && pendingDefault
+                  ? `待保存默认：${pendingDefault.group} → ${pendingDefault.proxy}`
+                  : null}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {hasUnsavedChanges && (
+                  <Button
+                    variant="primary"
+                    isPending={savingDefault}
+                    isDisabled={savingDefault}
+                    onPress={() => void handleSaveDefault()}
+                  >
+                    保存
+                  </Button>
+                )}
+                <Button variant="secondary" onPress={onClose}>
+                  关闭
+                </Button>
+              </div>
             </Modal.Footer>
           </Modal.Dialog>
         </Modal.Container>

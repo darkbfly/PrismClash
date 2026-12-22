@@ -171,9 +171,7 @@ function buildConfigFingerprint(inst: PortInstanceConfig): string {
     listen: inst.listen || '127.0.0.1',
     profileId: inst.profileId,
     overrideIds: inst.overrideIds || [],
-    useProfileOverrides: inst.useProfileOverrides !== false,
-    defaultGroup: inst.defaultGroup || '',
-    defaultProxy: inst.defaultProxy || ''
+    useProfileOverrides: inst.useProfileOverrides !== false
   })
 }
 
@@ -603,6 +601,8 @@ export async function syncAllInstances(): Promise<void> {
       rt.configFingerprint !== buildConfigFingerprint(next)
     ) {
       stopTasks.push(stopInstance(id))
+    } else {
+      rt.config = next
     }
   }
   await Promise.all(stopTasks)
