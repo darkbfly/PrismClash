@@ -13,7 +13,7 @@ import { stopChildProcess } from '../core/process-control'
 import { resourcesFilesDir } from '../utils/dirs'
 import { appendAppLog } from '../utils/log'
 import { showNotification } from '../utils/notification'
-import { ProcessMetricsSampler } from '../utils/processMetrics'
+import { sharedProcessMetricsSampler } from '../utils/processMetrics'
 
 interface SidecarRuntime {
   child: ChildProcess
@@ -25,7 +25,6 @@ interface SidecarRuntime {
 let runtime: SidecarRuntime | null = null
 let opQueue: Promise<void> = Promise.resolve()
 let lastError: string | undefined
-const metricsSampler = new ProcessMetricsSampler(2000)
 
 function serializeDivertOp<T>(fn: () => Promise<T>): Promise<T> {
   const run = opQueue.catch(() => {}).then(fn)
@@ -237,7 +236,7 @@ export async function getDivertStatus(): Promise<ProcessDivertStatus> {
   }
 
   if (!runtime) {
-    metricsSampler.clear()
+    sharedProcessMetricsSampler.clearSource('divert')
     return {
       running: false,
       available: true,
@@ -271,9 +270,9 @@ export async function getDivertStatus(): Promise<ProcessDivertStatus> {
         }
       }
     }
-    metricsSampler.schedule(pidsToSample)
+    sharedProcessMetricsSampler.scheduleSource('divert', pidsToSample)
 
-    const sidecarMetric = metricsSampler.get(data.sidecarPid)
+    const sidecarMetric = sharedProcessMetricsSampler.get(data.sidecarPid)
     let enrichedRuleStats: Record<string, ProcessDivertRuleStat> | undefined
     if (data.ruleStats) {
       enrichedRuleStats = {}
@@ -283,7 +282,7 @@ export async function getDivertStatus(): Promise<ProcessDivertStatus> {
         let cpuSum = 0
         let hasMetric = false
         for (const pid of matchedPids) {
-          const m = metricsSampler.get(pid)
+          const m = sharedProcessMetricsSampler.get(pid)
           if (!m) continue
           hasMetric = true
           memSum += m.memoryBytes

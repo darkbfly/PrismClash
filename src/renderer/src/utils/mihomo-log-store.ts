@@ -13,7 +13,7 @@ let initialized = false
 let nextLogId = 0
 let pendingLogs: MihomoIncomingLog[] = []
 let flushTimer: number | null = null
-const flushIntervalMs = 32
+const flushIntervalMs = 80
 
 function trimLogs(nextLogs: MihomoLogEntry[]): MihomoLogEntry[] {
   if (nextLogs.length <= maxEntries) return nextLogs
@@ -70,6 +70,29 @@ function isSameLog(left: MihomoLogEntry, right: MihomoLogEntry): boolean {
 }
 
 function mergeLogs(current: MihomoLogEntry[], incoming: MihomoIncomingLog[]): MihomoLogEntry[] {
+  if (incoming.length === 0) return current
+
+  const lastSeq = current.length > 0 ? current[current.length - 1].seq : undefined
+  if (current.length === 0 || typeof lastSeq === 'number') {
+    let prevSeq = typeof lastSeq === 'number' ? lastSeq : -Infinity
+    let strictlyAppendable = true
+    const appended: MihomoLogEntry[] = []
+
+    for (const raw of incoming) {
+      const normalized = normalizeLog(raw)
+      if (typeof normalized.seq !== 'number' || normalized.seq <= prevSeq) {
+        strictlyAppendable = false
+        break
+      }
+      prevSeq = normalized.seq
+      appended.push(normalized)
+    }
+
+    if (strictlyAppendable) {
+      return trimLogs(current.concat(appended))
+    }
+  }
+
   const withSeq = new Map<number, MihomoLogEntry>()
   const withoutSeq = new Map<string, MihomoLogEntry>()
 

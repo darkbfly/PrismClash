@@ -146,6 +146,14 @@ export function stopNetworkDetection(): void {
     clearInterval(networkDetectionTimer)
     networkDetectionTimer = null
   }
+  if (setPublicDNSTimer) {
+    clearTimeout(setPublicDNSTimer)
+    setPublicDNSTimer = null
+  }
+  if (recoverDNSTimer) {
+    clearTimeout(recoverDNSTimer)
+    recoverDNSTimer = null
+  }
 }
 
 function isAnyNetworkInterfaceUp(excludedKeywords: string[] = []): boolean {

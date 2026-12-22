@@ -94,8 +94,9 @@ const Sysproxy: React.FC = () => {
     }))
   }
   useEffect(() => {
+    if (changed) return
     syncValuesFromSysProxy(sysProxy)
-  }, [sysProxy])
+  }, [sysProxy, changed])
   const [openEditor, setOpenEditor] = useState(false)
   const [openPacEditor, setOpenPacEditor] = useState(false)
 

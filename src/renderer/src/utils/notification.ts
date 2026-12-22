@@ -24,6 +24,16 @@ type ErrorDetailHandler = (detail: AppNotificationDetail) => void
 
 const toastKeys = new Map<string, string>()
 let errorDetailHandler: ErrorDetailHandler | null = null
+let cachedNotificationMode: 'system' | 'toast' | null = null
+let notificationModeListenerBound = false
+
+function ensureNotificationModeCacheListener(): void {
+  if (notificationModeListenerBound || typeof window === 'undefined') return
+  notificationModeListenerBound = true
+  window.electron?.ipcRenderer?.on('appConfigUpdated', () => {
+    cachedNotificationMode = null
+  })
+}
 
 export function setErrorDetailHandler(handler: ErrorDetailHandler | null): void {
   errorDetailHandler = handler
@@ -100,8 +110,12 @@ async function showNotification(
   }
 
   try {
-    const { notificationMode = 'system' } = await getAppConfig()
-    if (notificationMode === 'toast') {
+    ensureNotificationModeCacheListener()
+    if (cachedNotificationMode === null) {
+      const { notificationMode = 'system' } = await getAppConfig()
+      cachedNotificationMode = notificationMode
+    }
+    if (cachedNotificationMode === 'toast') {
       showToastNotification(payload)
       return
     }

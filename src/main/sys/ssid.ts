@@ -1,6 +1,6 @@
 import { exec } from 'child_process'
 import { promisify } from 'util'
-import { getAppConfig, patchControledMihomoConfig } from '../config'
+import { getAppConfig, getControledMihomoConfig, patchControledMihomoConfig } from '../config'
 import { patchMihomoConfig } from '../core/mihomoApi'
 import { mainWindow } from '..'
 import { ipcMain, net } from 'electron'
@@ -32,6 +32,9 @@ export async function getCurrentSSID(): Promise<string | undefined> {
 }
 
 let lastSSID: string | undefined
+let ssidCheckTimer: NodeJS.Timeout | null = null
+let modeBeforePause: MihomoConfig['mode'] | undefined
+
 export async function checkSSID(): Promise<void> {
   try {
     const { pauseSSID = [] } = await getAppConfig()
@@ -40,13 +43,19 @@ export async function checkSSID(): Promise<void> {
     if (currentSSID === lastSSID) return
     lastSSID = currentSSID
     if (currentSSID && pauseSSID.includes(currentSSID)) {
+      const { mode = 'rule' } = await getControledMihomoConfig()
+      if (mode !== 'direct') {
+        modeBeforePause = mode
+      }
       await patchControledMihomoConfig({ mode: 'direct' })
       await patchMihomoConfig({ mode: 'direct' })
       mainWindow?.webContents.send('controledMihomoConfigUpdated')
       ipcMain.emit('updateTrayMenu')
     } else {
-      await patchControledMihomoConfig({ mode: 'rule' })
-      await patchMihomoConfig({ mode: 'rule' })
+      const restoreMode = modeBeforePause ?? 'rule'
+      modeBeforePause = undefined
+      await patchControledMihomoConfig({ mode: restoreMode })
+      await patchMihomoConfig({ mode: restoreMode })
       mainWindow?.webContents.send('controledMihomoConfigUpdated')
       ipcMain.emit('updateTrayMenu')
     }
@@ -56,8 +65,16 @@ export async function checkSSID(): Promise<void> {
 }
 
 export async function startSSIDCheck(): Promise<void> {
+  stopSSIDCheck()
   await checkSSID()
-  setInterval(checkSSID, 30000)
+  ssidCheckTimer = setInterval(checkSSID, 30000)
+}
+
+export function stopSSIDCheck(): void {
+  if (ssidCheckTimer) {
+    clearInterval(ssidCheckTimer)
+    ssidCheckTimer = null
+  }
 }
 
 async function getSSIDByAirport(): Promise<string | undefined> {

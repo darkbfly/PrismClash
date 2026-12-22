@@ -3,6 +3,7 @@ package sys
 import (
 	"fmt"
 	"sort"
+	"sync"
 
 	"github.com/shirou/gopsutil/v4/cpu"
 )
@@ -24,8 +25,25 @@ type CPUInfoResponse struct {
 	AffinitySupported bool      `json:"affinity_supported"`
 }
 
+var (
+	staticCPUOnce    sync.Once
+	staticCPUStats   []cpu.InfoStat
+	staticCPUErr     error
+	staticCoreClass  map[int]int
+)
+
+func getStaticCPUInfo() ([]cpu.InfoStat, map[int]int, error) {
+	staticCPUOnce.Do(func() {
+		staticCPUStats, staticCPUErr = cpu.Info()
+		if staticCPUErr == nil {
+			staticCoreClass = cpuCoreClasses()
+		}
+	})
+	return staticCPUStats, staticCoreClass, staticCPUErr
+}
+
 func GetCPUInfo() (CPUInfoResponse, error) {
-	stats, err := cpu.Info()
+	stats, coreClasses, err := getStaticCPUInfo()
 	if err != nil {
 		return CPUInfoResponse{}, fmt.Errorf("读取 CPU 信息失败：%w", err)
 	}
@@ -39,7 +57,6 @@ func GetCPUInfo() (CPUInfoResponse, error) {
 	}
 
 	result := CPUInfoResponse{CPUs: make([]CPUInfo, 0, len(stats)), AffinitySupported: supported}
-	coreClasses := cpuCoreClasses()
 	for _, stat := range stats {
 		_, isAvailable := available[int(stat.CPU)]
 		if !supported {

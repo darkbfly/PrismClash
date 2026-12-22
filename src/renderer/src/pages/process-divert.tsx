@@ -227,17 +227,23 @@ const ProcessDivert: React.FC = () => {
   useEffect(() => {
     const ruleStats = status?.ruleStats
     if (!ruleStats) return
+    const chartRuleIds = new Set(
+      divertConfig.rules.filter((r) => r.showSpeedChart).map((r) => r.id)
+    )
+    if (chartRuleIds.size === 0) return
     const now = Date.now()
     setSpeedHistoryMap((prev) => {
       const next: Record<string, Array<{ traffic: number; index: number }>> = { ...prev }
-      for (const [ruleId, stat] of Object.entries(ruleStats)) {
+      for (const ruleId of chartRuleIds) {
+        const stat = ruleStats[ruleId]
+        if (!stat) continue
         const sample = (stat.uploadSpeed ?? 0) + (stat.downloadSpeed ?? 0)
         const base = prev[ruleId] ?? EMPTY_SPEED_HISTORY
         next[ruleId] = [...base.slice(1), { traffic: sample, index: now }]
       }
       return next
     })
-  }, [status])
+  }, [status, divertConfig.rules])
 
   const portOptions = [
     {
@@ -394,20 +400,30 @@ const ProcessDivert: React.FC = () => {
 
   const handlePickExe = async (): Promise<void> => {
     if (!editingRule) return
-    const picked = await getFilePath(['exe'], '选择需要分流的程序')
-    if (picked && picked[0]) {
-      const { merged } = mergeUniquePatterns(splitPatternList(editingRule.pattern), [picked[0]])
-      setEditingRule({
-        ...editingRule,
-        matchType: 'path',
-        pattern: joinPatternList(merged),
-        name: editingRule.name || picked[0].split(/[\\/]/).pop() || ''
-      })
+    const targetId = editingRule.id
+    try {
+      const picked = await getFilePath(['exe'], '选择需要分流的程序')
+      if (picked && picked[0]) {
+        const exePath = picked[0]
+        setEditingRule((prev) => {
+          if (!prev || prev.id !== targetId) return prev
+          const { merged } = mergeUniquePatterns(splitPatternList(prev.pattern), [exePath])
+          return {
+            ...prev,
+            matchType: 'path',
+            pattern: joinPatternList(merged),
+            name: prev.name || exePath.split(/[\\/]/).pop() || ''
+          }
+        })
+      }
+    } catch (e) {
+      notify(e, { variant: 'danger' })
     }
   }
 
   const handleScanFolder = async (): Promise<void> => {
     if (!editingRule) return
+    const targetId = editingRule.id
     setScanning(true)
     try {
       const result = await scanExeInFolder()
@@ -416,18 +432,20 @@ const ProcessDivert: React.FC = () => {
         notify('所选文件夹内未扫描到 .exe 文件', { variant: 'warning' })
         return
       }
-      const { merged, added } = mergeUniquePatterns(
-        splitPatternList(editingRule.pattern),
-        result.files
-      )
       const folderName = result.folder.split(/[\\/]/).filter(Boolean).pop() || ''
-      setEditingRule({
-        ...editingRule,
-        matchType: 'path',
-        pattern: joinPatternList(merged),
-        name: editingRule.name || folderName
+      let addedCount = 0
+      setEditingRule((prev) => {
+        if (!prev || prev.id !== targetId) return prev
+        const { merged, added } = mergeUniquePatterns(splitPatternList(prev.pattern), result.files)
+        addedCount = added
+        return {
+          ...prev,
+          matchType: 'path',
+          pattern: joinPatternList(merged),
+          name: prev.name || folderName
+        }
       })
-      notify(`扫描完成：发现 ${result.files.length} 个 exe，新增 ${added} 项`, {
+      notify(`扫描完成：发现 ${result.files.length} 个 exe，新增 ${addedCount} 项`, {
         variant: 'success'
       })
     } catch (e) {

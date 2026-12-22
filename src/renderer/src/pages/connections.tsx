@@ -414,8 +414,9 @@ const Connections: React.FC = () => {
 
         setActiveConnections(activeConns)
         setClosedConnections(closedConns)
-        setAllConnections(allConns)
-        cachedConnections = allConns
+        const finalAllConnections = allConns.slice(-(activeConns.length + 200))
+        setAllConnections(finalAllConnections)
+        cachedConnections = finalAllConnections
       }
     }
 
@@ -430,8 +431,20 @@ const Connections: React.FC = () => {
     pausedRef.current = paused
   }, [paused])
 
+  const failedAppNamePathsRef = useRef<Set<string>>(new Set())
+  const failedIconPathsRef = useRef<Set<string>>(new Set())
+  const isMountedRef = useRef(true)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
+
   const processAppNameQueue = useCallback(async () => {
-    if (processingAppNames.current.size >= 3 || appNameRequestQueue.current.size === 0) return
+    if (!isMountedRef.current || processingAppNames.current.size >= 3 || appNameRequestQueue.current.size === 0)
+      return
 
     const pathsToProcess = Array.from(appNameRequestQueue.current).slice(0, 3)
     pathsToProcess.forEach((path) => appNameRequestQueue.current.delete(path))
@@ -442,11 +455,14 @@ const Connections: React.FC = () => {
 
       try {
         const appName = await getAppName(path)
+        if (!isMountedRef.current) return
         if (appName) {
           setAppNameCache((prev) => ({ ...prev, [path]: appName }))
+        } else {
+          failedAppNamePathsRef.current.add(path)
         }
       } catch {
-        // ignore
+        failedAppNamePathsRef.current.add(path)
       } finally {
         processingAppNames.current.delete(path)
       }
@@ -454,13 +470,14 @@ const Connections: React.FC = () => {
 
     await Promise.all(promises)
 
-    if (appNameRequestQueue.current.size > 0) {
+    if (isMountedRef.current && appNameRequestQueue.current.size > 0) {
       processAppNameTimer.current = setTimeout(processAppNameQueue, 100)
     }
   }, [])
 
   const processIconQueue = useCallback(async () => {
-    if (processingIcons.current.size >= 5 || iconRequestQueue.current.size === 0) return
+    if (!isMountedRef.current || processingIcons.current.size >= 5 || iconRequestQueue.current.size === 0)
+      return
 
     const pathsToProcess = Array.from(iconRequestQueue.current).slice(0, 5)
     pathsToProcess.forEach((path) => iconRequestQueue.current.delete(path))
@@ -471,7 +488,11 @@ const Connections: React.FC = () => {
 
       try {
         const rawBase64 = await getIconDataURL(path)
-        if (!rawBase64) return
+        if (!isMountedRef.current) return
+        if (!rawBase64) {
+          failedIconPathsRef.current.add(path)
+          return
+        }
 
         const fullDataURL = rawBase64.startsWith('data:')
           ? rawBase64
@@ -480,6 +501,7 @@ const Connections: React.FC = () => {
         let processedDataURL = fullDataURL
         if (platform != 'darwin') {
           processedDataURL = await cropAndPadTransparent(fullDataURL)
+          if (!isMountedRef.current) return
         }
 
         try {
@@ -495,7 +517,7 @@ const Connections: React.FC = () => {
           setFirstItemRefreshTrigger((prev) => prev + 1)
         }
       } catch {
-        // ignore
+        failedIconPathsRef.current.add(path)
       } finally {
         processingIcons.current.delete(path)
       }
@@ -503,7 +525,7 @@ const Connections: React.FC = () => {
 
     await Promise.all(promises)
 
-    if (iconRequestQueue.current.size > 0) {
+    if (isMountedRef.current && iconRequestQueue.current.size > 0) {
       processIconTimer.current = setTimeout(processIconQueue, 50)
     }
   }, [])
@@ -543,7 +565,12 @@ const Connections: React.FC = () => {
     collectPaths(closedConnections)
 
     const loadIcon = (path: string, isVisible: boolean = false): void => {
-      if (iconMapRef.current[path] || processingIcons.current.has(path)) return
+      if (
+        iconMapRef.current[path] ||
+        processingIcons.current.has(path) ||
+        failedIconPathsRef.current.has(path)
+      )
+        return
 
       const fromStorage = localStorage.getItem(path)
       if (fromStorage) {
@@ -559,7 +586,12 @@ const Connections: React.FC = () => {
 
     const loadAppName = (path: string): void => {
       if (!path) return
-      if (appNameCacheRef.current[path] || processingAppNames.current.has(path)) return
+      if (
+        appNameCacheRef.current[path] ||
+        processingAppNames.current.has(path) ||
+        failedAppNamePathsRef.current.has(path)
+      )
+        return
       appNameRequestQueue.current.add(path)
     }
 

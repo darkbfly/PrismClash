@@ -7,6 +7,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type TCPNatKey struct {
@@ -22,6 +23,7 @@ type TCPNatEntry struct {
 	OrigDstIP   net.IP
 	OrigDstPort uint16
 	TargetPort  int
+	CreatedAt   time.Time
 }
 
 // TCPRelay 同时维护 IPv4 与 IPv6 本地透明中继监听。
@@ -36,6 +38,7 @@ type TCPRelay struct {
 	port6       uint16
 	onTraffic   func(ruleID string, upload, download uint64)
 	onTarget    func(ruleID string, target string)
+	stopCh      chan struct{}
 }
 
 func NewTCPRelay(onTraffic func(ruleID string, upload, download uint64)) *TCPRelay {
@@ -68,17 +71,20 @@ func (r *TCPRelay) Start() (port4 uint16, port6 uint16, err error) {
 		log.Printf("[tcp-relay] ipv6 listener unavailable (degraded to ipv4 only): %v", err6)
 	}
 
+	stopCh := make(chan struct{})
 	r.mu.Lock()
 	r.listener4 = ln4
 	r.listener6 = ln6
 	r.port4 = p4
 	r.port6 = p6
+	r.stopCh = stopCh
 	r.mu.Unlock()
 
 	go r.acceptLoop(ln4, false)
 	if ln6 != nil {
 		go r.acceptLoop(ln6, true)
 	}
+	go r.natGCLoop(stopCh)
 	return p4, p6, nil
 }
 
@@ -86,18 +92,43 @@ func (r *TCPRelay) Stop() {
 	r.mu.Lock()
 	ln4 := r.listener4
 	ln6 := r.listener6
+	stopCh := r.stopCh
 	r.listener4 = nil
 	r.listener6 = nil
 	r.port4 = 0
 	r.port6 = 0
+	r.stopCh = nil
 	r.natTab = make(map[TCPNatKey]TCPNatEntry)
 	r.mu.Unlock()
 
+	if stopCh != nil {
+		close(stopCh)
+	}
 	if ln4 != nil {
 		_ = ln4.Close()
 	}
 	if ln6 != nil {
 		_ = ln6.Close()
+	}
+}
+
+func (r *TCPRelay) natGCLoop(stopCh <-chan struct{}) {
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			cutoff := time.Now().Add(-2 * time.Minute)
+			r.mu.Lock()
+			for k, entry := range r.natTab {
+				if !entry.CreatedAt.IsZero() && entry.CreatedAt.Before(cutoff) {
+					delete(r.natTab, k)
+				}
+			}
+			r.mu.Unlock()
+		}
 	}
 }
 
@@ -146,6 +177,7 @@ func (r *TCPRelay) PutNAT(isIPv6 bool, srcPort uint16, entry TCPNatEntry) {
 		return
 	}
 	entry.ConnID = r.nextConnID.Add(1)
+	entry.CreatedAt = time.Now()
 	entry.SrcIP = append(net.IP(nil), entry.SrcIP...)
 	entry.OrigDstIP = append(net.IP(nil), entry.OrigDstIP...)
 	r.natTab[key] = entry
@@ -154,6 +186,7 @@ func (r *TCPRelay) PutNAT(isIPv6 bool, srcPort uint16, entry TCPNatEntry) {
 func (r *TCPRelay) PutNATForce(isIPv6 bool, srcPort uint16, entry TCPNatEntry) {
 	key := TCPNatKey{IsIPv6: isIPv6, SrcPort: srcPort}
 	entry.ConnID = r.nextConnID.Add(1)
+	entry.CreatedAt = time.Now()
 	entry.SrcIP = append(net.IP(nil), entry.SrcIP...)
 	entry.OrigDstIP = append(net.IP(nil), entry.OrigDstIP...)
 	r.mu.Lock()
@@ -252,6 +285,10 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, isIPv6 bool) {
 			}
 		}
 		_, _ = io.Copy(dst, clientConn)
+		if cw, ok := upstream.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		_ = upstream.SetReadDeadline(time.Now().Add(5 * time.Second))
 	}()
 	go func() {
 		defer wg.Done()
@@ -265,6 +302,10 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, isIPv6 bool) {
 			}
 		}
 		_, _ = io.Copy(dst, upstream)
+		if cw, ok := clientConn.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		_ = clientConn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	}()
 	wg.Wait()
 }

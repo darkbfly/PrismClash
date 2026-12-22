@@ -597,15 +597,42 @@ const Proxies: React.FC = () => {
   const updateSearchValueRef = useRef(updateSearchValue)
   updateSearchValueRef.current = updateSearchValue
 
+  const fetchingIconsRef = useRef<Set<string>>(new Set())
+
   useEffect(() => {
-    groups.forEach((group) => {
-      if (group.icon && group.icon.startsWith('http') && !localStorage.getItem(group.icon)) {
-        getImageDataURL(group.icon).then((dataURL) => {
-          localStorage.setItem(group.icon, dataURL)
-          mutate()
-        })
+    const urls = groups
+      .map((g) => g.icon)
+      .filter(
+        (icon): icon is string =>
+          Boolean(icon && icon.startsWith('http')) &&
+          !localStorage.getItem(icon) &&
+          !fetchingIconsRef.current.has(icon)
+      )
+    if (urls.length === 0) return
+
+    let cancelled = false
+    Promise.all(
+      urls.map(async (url) => {
+        fetchingIconsRef.current.add(url)
+        try {
+          const dataURL = await getImageDataURL(url)
+          if (dataURL) {
+            localStorage.setItem(url, dataURL)
+            return true
+          }
+        } catch {
+          // ignore transient icon fetch failures
+        }
+        return false
+      })
+    ).then((results) => {
+      if (!cancelled && results.some(Boolean)) {
+        mutate()
       }
     })
+    return () => {
+      cancelled = true
+    }
   }, [groups, mutate])
 
   useEffect(() => {

@@ -65,45 +65,43 @@ type WinDivertDLL struct {
 }
 
 var (
-	wdOnce sync.Once
+	wdMu   sync.Mutex
 	wdInst *WinDivertDLL
-	wdErr  error
 )
 
 func LoadWinDivert() (*WinDivertDLL, error) {
-	wdOnce.Do(func() {
-		dllPath, err := locateWinDivertDLL()
-		if err != nil {
-			wdErr = err
-			return
-		}
-		dll := windows.NewLazyDLL(dllPath)
-		if err := dll.Load(); err != nil {
-			wdErr = fmt.Errorf("load %s: %w", dllPath, err)
-			return
-		}
-		wdInst = &WinDivertDLL{
-			dll:       dll,
-			procOpen:  dll.NewProc("WinDivertOpen"),
-			procRecv:  dll.NewProc("WinDivertRecv"),
-			procSend:  dll.NewProc("WinDivertSend"),
-			procClose: dll.NewProc("WinDivertClose"),
-		}
-	})
-	return wdInst, wdErr
+	wdMu.Lock()
+	defer wdMu.Unlock()
+	if wdInst != nil {
+		return wdInst, nil
+	}
+	dllPath, err := locateWinDivertDLL()
+	if err != nil {
+		return nil, err
+	}
+	dll := windows.NewLazyDLL(dllPath)
+	if err := dll.Load(); err != nil {
+		return nil, fmt.Errorf("load %s: %w", dllPath, err)
+	}
+	wdInst = &WinDivertDLL{
+		dll:       dll,
+		procOpen:  dll.NewProc("WinDivertOpen"),
+		procRecv:  dll.NewProc("WinDivertRecv"),
+		procSend:  dll.NewProc("WinDivertSend"),
+		procClose: dll.NewProc("WinDivertClose"),
+	}
+	return wdInst, nil
 }
 
 func locateWinDivertDLL() (string, error) {
-	candidates := []string{
-		"WinDivert.dll",
-		filepath.Join("assets", "WinDivert.dll"),
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("locate executable: %w", err)
 	}
-	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		candidates = append([]string{
-			filepath.Join(dir, "WinDivert.dll"),
-			filepath.Join(dir, "assets", "WinDivert.dll"),
-		}, candidates...)
+	dir := filepath.Dir(exe)
+	candidates := []string{
+		filepath.Join(dir, "WinDivert.dll"),
+		filepath.Join(dir, "assets", "WinDivert.dll"),
 	}
 	for _, p := range candidates {
 		if _, err := os.Stat(p); err == nil {

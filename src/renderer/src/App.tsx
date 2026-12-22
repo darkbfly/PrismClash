@@ -156,6 +156,9 @@ const App: React.FC = () => {
     setSiderWidthValue(nextWidth)
   }
 
+  const resizeRafRef = useRef<number | null>(null)
+  const pendingResizeXRef = useRef<number | null>(null)
+
   const onResizeMove = (event: PointerEvent): void => {
     if (!resizingRef.current) return
     if (resizePointerIdRef.current !== null && event.pointerId !== resizePointerIdRef.current) {
@@ -163,7 +166,15 @@ const App: React.FC = () => {
     }
 
     event.preventDefault()
-    updateSiderWidthFromClientX(event.clientX)
+    pendingResizeXRef.current = event.clientX
+    if (resizeRafRef.current === null) {
+      resizeRafRef.current = requestAnimationFrame(() => {
+        resizeRafRef.current = null
+        if (pendingResizeXRef.current !== null) {
+          updateSiderWidthFromClientX(pendingResizeXRef.current)
+        }
+      })
+    }
   }
 
   const onResizeEnd = (event?: PointerEvent): void => {
@@ -175,6 +186,10 @@ const App: React.FC = () => {
       return
     }
 
+    if (resizeRafRef.current !== null) {
+      cancelAnimationFrame(resizeRafRef.current)
+      resizeRafRef.current = null
+    }
     if (resizingRef.current) {
       setResizing(false)
       patchAppConfig({ siderWidth: siderWidthValueRef.current })

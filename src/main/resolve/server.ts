@@ -108,8 +108,12 @@ export async function startPacServer(): Promise<void> {
 }
 
 export async function stopPacServer(): Promise<void> {
-  if (pacServer) {
-    pacServer.close()
+  const srv = pacServer
+  pacServer = undefined as unknown as http.Server
+  if (srv) {
+    await new Promise<void>((resolve) => {
+      srv.close(() => resolve())
+    })
   }
 }
 
@@ -128,8 +132,12 @@ export async function startSubStoreFrontendServer(): Promise<void> {
 }
 
 export async function stopSubStoreFrontendServer(): Promise<void> {
-  if (subStoreFrontendServer) {
-    subStoreFrontendServer.close()
+  const srv = subStoreFrontendServer
+  subStoreFrontendServer = undefined as unknown as http.Server
+  if (srv) {
+    await new Promise<void>((resolve) => {
+      srv.close(() => resolve())
+    })
   }
 }
 
@@ -180,8 +188,10 @@ export async function startSubStoreBackendServer(): Promise<void> {
 }
 
 export async function stopSubStoreBackendServer(): Promise<void> {
-  if (subStoreBackendWorker) {
-    subStoreBackendWorker.terminate()
+  const worker = subStoreBackendWorker
+  subStoreBackendWorker = undefined as unknown as Worker
+  if (worker) {
+    await worker.terminate().catch(() => {})
   }
 }
 

@@ -89,6 +89,9 @@ export async function patchAppConfig(patch: Partial<AppConfig>): Promise<AppConf
 }
 
 export function getAppConfigSync(): AppConfig {
+  if (appConfig) {
+    return appConfig
+  }
   try {
     const raw = readFileSync(appConfigPath(), 'utf-8')
     const data = parseYaml<AppConfig>(raw)

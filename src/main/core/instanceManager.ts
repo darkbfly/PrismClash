@@ -1,10 +1,8 @@
-import { ChildProcess, execFile, spawn } from 'child_process'
+import { ChildProcess, spawn } from 'child_process'
 import { createInterface } from 'readline'
 import os from 'os'
-import { promisify } from 'util'
 import { rm } from 'fs/promises'
 import { existsSync } from 'fs'
-import axios from 'axios'
 import WebSocket from 'ws'
 import { mainWindow } from '..'
 import {
@@ -16,7 +14,8 @@ import {
 import { systemCoreOnlyBuild } from '../../shared/build-flags'
 import { instanceIpcPath, instanceWorkDir, mihomoCorePath } from '../utils/dirs'
 import { appendAppLog } from '../utils/log'
-import { removeInstanceAxios } from './mihomoApi'
+import { sharedProcessMetricsSampler } from '../utils/processMetrics'
+import { getInstanceAxios, removeInstanceAxios } from './mihomoApi'
 import { generateProfileForInstance } from './factory'
 import { stopChildProcess } from './process-control'
 import {
@@ -46,121 +45,46 @@ interface InstanceRuntime {
 }
 
 const ctlParam = process.platform === 'win32' ? '-ext-ctl-pipe' : '-ext-ctl-unix'
-const execFileAsync = promisify(execFile)
 const maxInstanceLogLines = 200
 const maxRestartRetries = 3
-const metricsSampleIntervalMs = 2000
 const instances = new Map<string, InstanceRuntime>()
 const pendingOps = new Map<string, Promise<void>>()
-const prevCpuSamples = new Map<number, { cpuSec: number; timeMs: number }>()
-let lastMetricsSampleAt = 0
-let metricsSampling = false
+let syncAllQueue: Promise<void> = Promise.resolve()
 let runtimeChangeListener: (() => void) | null = null
-
-async function fetchProcessMetrics(
-  pids: number[]
-): Promise<Map<number, { memoryBytes: number; cpuSec: number }>> {
-  const result = new Map<number, { memoryBytes: number; cpuSec: number }>()
-  if (pids.length === 0) return result
-
-  if (process.platform === 'win32') {
-    const idList = pids.join(',')
-    const psCmd = `Get-Process -Id ${idList} -ErrorAction SilentlyContinue | Select-Object Id,WorkingSet64,CPU | ConvertTo-Json -Compress`
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', psCmd],
-      { windowsHide: true, timeout: 4000 }
-    )
-    const trimmed = stdout.trim()
-    if (!trimmed) return result
-    const parsed = JSON.parse(trimmed) as
-      | { Id?: number; WorkingSet64?: number; CPU?: number | null }
-      | Array<{ Id?: number; WorkingSet64?: number; CPU?: number | null }>
-    const rows = Array.isArray(parsed) ? parsed : [parsed]
-    for (const row of rows) {
-      if (typeof row.Id !== 'number') continue
-      result.set(row.Id, {
-        memoryBytes: typeof row.WorkingSet64 === 'number' ? row.WorkingSet64 : 0,
-        cpuSec: typeof row.CPU === 'number' ? row.CPU : 0
-      })
-    }
-    return result
-  }
-
-  const { stdout } = await execFileAsync('ps', ['-o', 'pid=,rss=,cputimes=', '-p', pids.join(',')], {
-    timeout: 4000
-  })
-  for (const line of stdout.split(/\r?\n/)) {
-    const parts = line.trim().split(/\s+/)
-    if (parts.length < 3) continue
-    const pid = Number(parts[0])
-    const rssKb = Number(parts[1])
-    const cpuSec = Number(parts[2])
-    if (Number.isFinite(pid) && pid > 0) {
-      result.set(pid, {
-        memoryBytes: Number.isFinite(rssKb) ? rssKb * 1024 : 0,
-        cpuSec: Number.isFinite(cpuSec) ? cpuSec : 0
-      })
-    }
-  }
-  return result
-}
+let runtimeChangeTimer: NodeJS.Timeout | undefined
+let lastRuntimeKey = ''
 
 function scheduleMetricsSample(): void {
-  const now = Date.now()
-  if (metricsSampling || now - lastMetricsSampleAt < metricsSampleIntervalMs) {
-    return
-  }
-  const activeRuntimes: Array<{ rt: InstanceRuntime; pid: number }> = []
+  const activePids: number[] = []
   for (const rt of instances.values()) {
     if (rt.status === 'running' && rt.pid) {
-      activeRuntimes.push({ rt, pid: rt.pid })
+      activePids.push(rt.pid)
+      const snap = sharedProcessMetricsSampler.get(rt.pid)
+      if (snap) {
+        rt.memoryBytes = snap.memoryBytes
+        rt.cpuPercent = snap.cpuPercent
+      }
     } else {
       rt.memoryBytes = undefined
       rt.cpuPercent = undefined
     }
   }
-  if (activeRuntimes.length === 0) {
-    prevCpuSamples.clear()
+  if (activePids.length === 0) {
+    sharedProcessMetricsSampler.clearSource('instances')
     return
   }
+  sharedProcessMetricsSampler.scheduleSource('instances', activePids)
+}
 
-  metricsSampling = true
-  lastMetricsSampleAt = now
-  const pids = activeRuntimes.map((item) => item.pid)
-  const cpuCount = Math.max(1, os.cpus().length)
-
-  void fetchProcessMetrics(pids)
-    .then((metricsMap) => {
-      const sampleTime = Date.now()
-      const activePidSet = new Set(pids)
-      for (const pid of prevCpuSamples.keys()) {
-        if (!activePidSet.has(pid)) {
-          prevCpuSamples.delete(pid)
-        }
-      }
-      for (const { rt, pid } of activeRuntimes) {
-        if (rt.pid !== pid || rt.status !== 'running') continue
-        const metric = metricsMap.get(pid)
-        if (!metric) continue
-        rt.memoryBytes = metric.memoryBytes
-        const prev = prevCpuSamples.get(pid)
-        if (prev && sampleTime > prev.timeMs && metric.cpuSec >= prev.cpuSec) {
-          const elapsedSec = (sampleTime - prev.timeMs) / 1000
-          const rawPct = ((metric.cpuSec - prev.cpuSec) / (elapsedSec * cpuCount)) * 100
-          rt.cpuPercent = Math.min(100, Math.max(0, Math.round(rawPct * 10) / 10))
-        } else if (!prev) {
-          rt.cpuPercent = 0
-        }
-        prevCpuSamples.set(pid, { cpuSec: metric.cpuSec, timeMs: sampleTime })
-      }
-    })
-    .catch(() => {
-      // Ignore transient metric query errors.
-    })
-    .finally(() => {
-      metricsSampling = false
-    })
+function buildRuntimeSignature(): string {
+  const parts: string[] = []
+  for (const rt of instances.values()) {
+    if (rt.status === 'running' && rt.pid) {
+      parts.push(`${rt.config.id}:${rt.pid}:${rt.config.port}`)
+    }
+  }
+  parts.sort()
+  return parts.join('|')
 }
 
 export function setInstanceRuntimeChangeListener(listener: (() => void) | null): void {
@@ -183,7 +107,17 @@ function emitStatusUpdate(): void {
   } catch {
     // ignore
   }
-  runtimeChangeListener?.()
+  const nextKey = buildRuntimeSignature()
+  if (nextKey !== lastRuntimeKey) {
+    lastRuntimeKey = nextKey
+    if (runtimeChangeTimer) {
+      clearTimeout(runtimeChangeTimer)
+    }
+    runtimeChangeTimer = setTimeout(() => {
+      runtimeChangeTimer = undefined
+      runtimeChangeListener?.()
+    }, 150)
+  }
 }
 
 function pushInstanceLog(rt: InstanceRuntime, line: string): void {
@@ -206,14 +140,18 @@ function serializeInstanceOp(id: string, task: () => Promise<void>): Promise<voi
   })
 }
 
-async function waitForInstanceController(instanceId: string, timeoutMs = 5000): Promise<void> {
-  const client = axios.create({
-    baseURL: 'http://localhost',
-    socketPath: instanceIpcPath(instanceId),
-    timeout: 2000
-  })
+async function waitForInstanceController(
+  instanceId: string,
+  child: ChildProcess,
+  rt: InstanceRuntime,
+  timeoutMs = 5000
+): Promise<void> {
+  const client = getInstanceAxios(instanceId)
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
+    if (rt.stopping || child.exitCode !== null || child.killed) {
+      throw new Error('辅助实例已退出，取消等待控制管道')
+    }
     try {
       await client.get('/version')
       return
@@ -399,7 +337,7 @@ async function startInstanceInternal(config: PortInstanceConfig): Promise<void> 
 
           if (controllerReady && providersReady && !finishing) {
             finishing = true
-            waitForInstanceController(config.id)
+            waitForInstanceController(config.id, child, rt)
               .then(() => {
                 initialized = true
                 resolve()
@@ -420,11 +358,7 @@ async function startInstanceInternal(config: PortInstanceConfig): Promise<void> 
     startInstanceTrafficStream(rt)
     if (config.defaultProxy) {
       try {
-        const client = axios.create({
-          baseURL: 'http://localhost',
-          socketPath: instanceIpcPath(config.id),
-          timeout: 5000
-        })
+        const client = getInstanceAxios(config.id)
         let targetGroup = config.defaultGroup
         if (!targetGroup) {
           const proxyGroups = (runtimeConfig['proxy-groups'] ?? []) as Array<{
@@ -513,9 +447,6 @@ async function stopInstanceInternal(id: string): Promise<void> {
   }
   closeInstanceTrafficStream(rt)
   const child = rt.child
-  if (rt.pid) {
-    prevCpuSamples.delete(rt.pid)
-  }
   rt.child = undefined
   rt.pid = undefined
   rt.memoryBytes = undefined
@@ -597,6 +528,15 @@ export async function removeInstanceRuntime(id: string): Promise<void> {
 }
 
 export async function syncAllInstances(): Promise<void> {
+  const run = syncAllQueue.catch(() => {}).then(() => syncAllInstancesInternal())
+  syncAllQueue = run.then(
+    () => undefined,
+    () => undefined
+  )
+  return run
+}
+
+async function syncAllInstancesInternal(): Promise<void> {
   const configured = await getPortInstances()
   const configuredMap = new Map(configured.map((item) => [item.id, item]))
 
@@ -610,7 +550,7 @@ export async function syncAllInstances(): Promise<void> {
       rt.config = next
       stopTasks.push(stopInstance(id))
     } else if (
-      rt.status === 'running' &&
+      (rt.status === 'running' || rt.status === 'starting') &&
       rt.configFingerprint !== buildConfigFingerprint(next)
     ) {
       stopTasks.push(stopInstance(id))

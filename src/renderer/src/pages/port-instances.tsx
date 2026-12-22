@@ -12,7 +12,7 @@ import {
   Surface,
   Switch
 } from '@heroui/react'
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { FaPlus } from 'react-icons/fa6'
 import { LuLayers, LuPencil, LuPlay, LuRotateCw, LuSquare, LuTerminal, LuTrash2 } from 'react-icons/lu'
 import { MdDeleteForever, MdOutlineSpeed } from 'react-icons/md'
@@ -105,31 +105,40 @@ const PortInstances: React.FC = () => {
     () => getProfileProxyOptions(editing!.profileId),
     { shouldRetryOnError: false }
   )
-  const selectGroups = (profileProxyOptions?.groups ?? []).filter(
-    (g) => !g.type || g.type.toLowerCase() === 'select'
+  const selectGroups = useMemo(
+    () =>
+      (profileProxyOptions?.groups ?? []).filter(
+        (g) => !g.type || g.type.toLowerCase() === 'select'
+      ),
+    [profileProxyOptions?.groups]
   )
-  const activeGroup = editing?.defaultGroup
-    ? profileProxyOptions?.groups.find((g) => g.name === editing.defaultGroup)
-    : undefined
-  const candidateProxies: string[] = activeGroup
-    ? activeGroup.proxies
-    : Array.from(
-        new Set([
-          ...(profileProxyOptions?.proxies ?? []).map((p) => p.name),
-          ...selectGroups.flatMap((g) => g.proxies)
-        ])
-      )
+  const activeGroup = useMemo(
+    () =>
+      editing?.defaultGroup
+        ? profileProxyOptions?.groups.find((g) => g.name === editing.defaultGroup)
+        : undefined,
+    [editing?.defaultGroup, profileProxyOptions?.groups]
+  )
+  const candidateProxies = useMemo<string[]>(() => {
+    if (!editing) return []
+    if (activeGroup) return activeGroup.proxies
+    return Array.from(
+      new Set([
+        ...(profileProxyOptions?.proxies ?? []).map((p) => p.name),
+        ...selectGroups.flatMap((g) => g.proxies)
+      ])
+    )
+  }, [editing, activeGroup, profileProxyOptions?.proxies, selectGroups])
 
-  const sortedCandidateProxies = [...candidateProxies].sort((a, b) => {
-    const da = proxyDelays[a]
-    const db = proxyDelays[b]
+  const sortedCandidateProxies = useMemo(() => {
+    if (candidateProxies.length === 0) return []
     const score = (d: number | undefined): number => {
       if (d === undefined) return Number.MAX_SAFE_INTEGER - 1
       if (d <= 0) return Number.MAX_SAFE_INTEGER
       return d
     }
-    return score(da) - score(db)
-  })
+    return [...candidateProxies].sort((a, b) => score(proxyDelays[a]) - score(proxyDelays[b]))
+  }, [candidateProxies, proxyDelays])
 
   const delayColorClass = (delay: number | undefined): string => {
     if (delay === undefined) return 'text-default-400'
@@ -139,15 +148,19 @@ const PortInstances: React.FC = () => {
     return 'text-danger'
   }
 
-  const proxyTypeMap = new Map<string, string>()
-  for (const p of profileProxyOptions?.proxies ?? []) {
-    proxyTypeMap.set(p.name, p.type)
-  }
-  for (const g of profileProxyOptions?.groups ?? []) {
-    if (g.type && !proxyTypeMap.has(g.name)) {
-      proxyTypeMap.set(g.name, g.type)
+  const proxyTypeMap = useMemo(() => {
+    const map = new Map<string, string>()
+    if (!editing) return map
+    for (const p of profileProxyOptions?.proxies ?? []) {
+      map.set(p.name, p.type)
     }
-  }
+    for (const g of profileProxyOptions?.groups ?? []) {
+      if (g.type && !map.has(g.name)) {
+        map.set(g.name, g.type)
+      }
+    }
+    return map
+  }, [editing, profileProxyOptions?.proxies, profileProxyOptions?.groups])
 
   const formatDelayLabel = (delay: number | undefined): string => {
     if (delay === undefined) return '测速'
@@ -201,19 +214,38 @@ const PortInstances: React.FC = () => {
           }
           setProxyDelays({ ...nextDelays })
         } else {
-          await runDelayTestsWithConcurrency(
-            candidateProxies,
-            appConfig?.delayTestConcurrency,
-            async (name) => {
-              try {
-                const res = await instanceProxyDelay(editing.id, name)
-                nextDelays[name] = res.delay ?? 0
-              } catch {
-                nextDelays[name] = 0
-              }
-              setProxyDelays((prev) => ({ ...prev, [name]: nextDelays[name] }))
+          let pendingBatch: Record<string, number> = {}
+          let flushTimer: ReturnType<typeof setTimeout> | null = null
+          const flushDelays = (): void => {
+            if (flushTimer) {
+              clearTimeout(flushTimer)
+              flushTimer = null
             }
-          )
+            if (Object.keys(pendingBatch).length === 0) return
+            const batch = pendingBatch
+            pendingBatch = {}
+            setProxyDelays((prev) => ({ ...prev, ...batch }))
+          }
+          try {
+            await runDelayTestsWithConcurrency(
+              candidateProxies,
+              appConfig?.delayTestConcurrency,
+              async (name) => {
+                try {
+                  const res = await instanceProxyDelay(editing.id, name)
+                  nextDelays[name] = res.delay ?? 0
+                } catch {
+                  nextDelays[name] = 0
+                }
+                pendingBatch[name] = nextDelays[name]
+                if (!flushTimer) {
+                  flushTimer = setTimeout(flushDelays, 120)
+                }
+              }
+            )
+          } finally {
+            flushDelays()
+          }
         }
         notify('节点测速完成', { variant: 'success' })
         return

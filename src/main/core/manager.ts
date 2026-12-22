@@ -92,7 +92,7 @@ const serviceCoreRuntime = createServiceCoreRuntime({
   resetDirectCoreRetry: () => {
     directCoreState.retry = 10
   },
-  startCore: (detached) => startCore(detached)
+  startCore: (detached) => startCoreInternal(detached)
 })
 
 type CoreLogNotification = AppNotificationPayload & {
@@ -349,7 +349,22 @@ async function getServiceStatusAfterConnectionError(): Promise<
   }
 }
 
+let coreLifecycleQueue: Promise<void> = Promise.resolve()
+
+function serializeCoreOp<T>(fn: () => Promise<T>): Promise<T> {
+  const run = coreLifecycleQueue.catch(() => {}).then(fn)
+  coreLifecycleQueue = run.then(
+    () => undefined,
+    () => undefined
+  )
+  return run
+}
+
 export async function startCore(detached = false): Promise<Promise<void>[]> {
+  return serializeCoreOp(() => startCoreInternal(detached))
+}
+
+async function startCoreInternal(detached = false): Promise<Promise<void>[]> {
   const [appConfig, controlledMihomoConfig, profileConfig] = await Promise.all([
     getAppConfig(),
     getControledMihomoConfig(),
@@ -382,7 +397,7 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
   } catch (error) {
     if (core === 'system' && !systemCoreOnlyBuild) {
       await patchAppConfig({ core: 'mihomo' })
-      return startCore(detached)
+      return startCoreInternal(detached)
     }
     throw error
   }
@@ -420,7 +435,7 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
     }
   }
   if (!serviceCoreRunning) {
-    await stopCore()
+    await stopCoreInternal()
   }
   setMihomoLogSource('out')
   if (tun?.enable && autoSetDNSMode !== 'none') {
@@ -588,13 +603,7 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
     }
 
     if (isUpdaterFinishedLog(str)) {
-      try {
-        await stopCore(true)
-        const promises = await startCore()
-        await Promise.all(promises)
-      } catch (e) {
-        void showNotification({ title: '内核启动出错', body: `${e}`, variant: 'danger' })
-      }
+      void restartCore()
     }
   }
 
@@ -609,10 +618,11 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
         return
       }
       const lines = createInterface({ input: child.stdout })
-      child.once('close', (code, signal) => {
+      const onClose = (code: number | null, signal: NodeJS.Signals | null): void => {
         lines.close()
         reject(startupFailure(`code: ${code}, signal: ${signal}`))
-      })
+      }
+      child.once('close', onClose)
 
       lines.on('line', (line) => {
         const handleLine = async (): Promise<void> => {
@@ -627,6 +637,8 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
             patchControledMihomoConfig({ tun: { enable: false } })
             mainWindow?.webContents.send('controledMihomoConfigUpdated')
             ipcMain.emit('updateTrayMenu')
+            child.off('close', onClose)
+            lines.close()
             reject('虚拟网卡启动失败，前往内核设置页尝试手动授予内核权限')
             return
           }
@@ -636,6 +648,7 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
           await startMihomoApiStreams()
           await waitForMihomoReady()
           initialized = true
+          child.off('close', onClose)
           resolve([completeCoreInitialization(logLevel, child)])
         }
         handleLine().catch(reject)
@@ -647,17 +660,26 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
     if (!hookWaiter) return waitForCoreReadyByLog()
 
     return new Promise((resolve, reject) => {
-      child.stdout?.on('data', (data) => {
-        handleCoreOutput(data.toString(), reject).catch(reject)
+      const lines = child.stdout ? createInterface({ input: child.stdout }) : null
+      lines?.on('line', (line) => {
+        handleCoreOutput(line, reject).catch(reject)
       })
+      const cleanupLines = (): void => {
+        lines?.close()
+      }
+      child.once('close', cleanupLines)
 
       hookWaiter.promise
         .then(async () => {
           initialized = true
+          child.off('close', cleanupLines)
           await startMihomoApiStreams()
           resolve([completeCoreInitialization(logLevel, child)])
         })
-        .catch((error) => reject(startupFailure(error)))
+        .catch((error) => {
+          cleanupLines()
+          reject(startupFailure(error))
+        })
     })
   }
 
@@ -665,6 +687,10 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
 }
 
 export async function stopCore(force = false): Promise<void> {
+  return serializeCoreOp(() => stopCoreInternal(force))
+}
+
+async function stopCoreInternal(force = false): Promise<void> {
   serviceCoreRuntime.pauseAutoResume()
 
   try {
@@ -797,15 +823,17 @@ function clearTailscaleAuthNotifications(name?: string): void {
 }
 
 export async function restartCore(): Promise<void> {
-  try {
-    clearTailscaleAuthNotifications()
-    await stopCore()
-    const promises = await startCore()
-    await Promise.all(promises)
-  } catch (e) {
-    emitWebhook('lifecycle', 'core.failed', { reason: 'restart_failed' }, 'failure')
-    void showNotification({ title: '内核启动出错', body: `${e}`, variant: 'danger' })
-  }
+  return serializeCoreOp(async () => {
+    try {
+      clearTailscaleAuthNotifications()
+      await stopCoreInternal()
+      const promises = await startCoreInternal()
+      await Promise.all(promises)
+    } catch (e) {
+      emitWebhook('lifecycle', 'core.failed', { reason: 'restart_failed' }, 'failure')
+      void showNotification({ title: '内核启动出错', body: `${e}`, variant: 'danger' })
+    }
+  })
 }
 
 export async function keepCoreAlive(): Promise<void> {

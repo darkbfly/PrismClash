@@ -315,7 +315,7 @@ func (m *Manager) packetLoop(dll *WinDivertDLL, h windows.Handle, relay4, relay6
 			}
 			return
 		}
-		pkt := append([]byte(nil), buf[:n]...)
+		pkt := buf[:n]
 		v, err := ParsePacket(pkt)
 		if err != nil {
 			_, _ = dll.Send(h, pkt, &addr)

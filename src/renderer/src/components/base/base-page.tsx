@@ -26,9 +26,14 @@ const BasePage = forwardRef<HTMLDivElement, Props>((props, ref) => {
   const [onTop, setOnTop] = useState(saveOnTop)
 
   const updateAlwaysOnTop = async (): Promise<void> => {
-    setOnTop(await isAlwaysOnTop())
-    saveOnTop = await isAlwaysOnTop()
+    const top = await isAlwaysOnTop()
+    saveOnTop = top
+    setOnTop(top)
   }
+
+  useEffect(() => {
+    void updateAlwaysOnTop().catch(() => {})
+  }, [])
 
   useEffect(() => {
     const overlay = (

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -72,7 +73,10 @@ func main() {
 		_ = json.NewEncoder(w).Encode(mgr.Status())
 	}))
 
-	srv := &http.Server{Handler: mux}
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 	done := make(chan struct{})
 
 	mux.HandleFunc("POST /shutdown", authWrap(func(w http.ResponseWriter, r *http.Request) {

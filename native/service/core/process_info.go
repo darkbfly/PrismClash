@@ -29,15 +29,28 @@ func (cm *CoreManager) GetProcessInfo() (*ProcessInfo, error) {
 	pid := cm.pid.Load()
 	startTime := cm.startTime
 	launch := cm.launch
+	var proc *process.Process
+	if pid > 0 && cm.cachedProc != nil && cm.cachedProcPID == pid {
+		proc = cm.cachedProc
+	}
 	cm.mutex.Unlock()
 
 	if !cm.isRunning.Load() || pid <= 0 {
 		return nil, fmt.Errorf("进程未运行")
 	}
 
-	proc, err := process.NewProcess(pid)
-	if err != nil {
-		return nil, fmt.Errorf("获取进程信息失败：%w", err)
+	if proc == nil {
+		var err error
+		proc, err = process.NewProcess(pid)
+		if err != nil {
+			return nil, fmt.Errorf("获取进程信息失败：%w", err)
+		}
+		cm.mutex.Lock()
+		if cm.pid.Load() == pid {
+			cm.cachedProc = proc
+			cm.cachedProcPID = pid
+		}
+		cm.mutex.Unlock()
 	}
 
 	info := &ProcessInfo{PID: pid, StartTime: startTime, Uptime: formatUptime(time.Since(startTime))}

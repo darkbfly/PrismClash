@@ -20,14 +20,14 @@ export async function fetchProcessMetrics(pids: number[]): Promise<Map<number, R
   if (uniquePids.length === 0) return result
 
   if (process.platform === 'win32') {
-    const idList = uniquePids.join(',')
-    // 使用 WorkingSetPrivate（专用工作集），与 Windows 任务管理器「内存」列口径一致，避免多进程共享 DLL 重复累加；
+    const filterExpr = uniquePids.map((pid) => `IDProcess=${pid}`).join(' OR ')
+    // 使用 WorkingSetPrivate（专用工作集）并按目标 PID 过滤 CIM，避免全系统进程枚举与共享 DLL 重复累加；
     // 个别瞬时进程未命中 CIM 时回退为 WorkingSet64。
     const psCmd =
       `$ws = @{}; ` +
-      `Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property IDProcess,WorkingSetPrivate -ErrorAction SilentlyContinue | ` +
+      `Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter "${filterExpr}" -Property IDProcess,WorkingSetPrivate -ErrorAction SilentlyContinue | ` +
       `ForEach-Object { $ws[[int]$_.IDProcess] = [int64]$_.WorkingSetPrivate }; ` +
-      `Get-Process -Id ${idList} -ErrorAction SilentlyContinue | ` +
+      `Get-Process -Id ${uniquePids.join(',')} -ErrorAction SilentlyContinue | ` +
       `ForEach-Object { [PSCustomObject]@{ Id = $_.Id; MemoryBytes = if ($ws.ContainsKey($_.Id)) { $ws[$_.Id] } else { [int64]$_.WorkingSet64 }; CPU = $_.CPU } } | ` +
       `ConvertTo-Json -Compress`
     const { stdout } = await execFileAsync(
@@ -75,6 +75,7 @@ export async function fetchProcessMetrics(pids: number[]): Promise<Map<number, R
 export class ProcessMetricsSampler {
   private readonly prevCpu = new Map<number, { cpuSec: number; timeMs: number }>()
   private readonly cache = new Map<number, ProcessMetricSnapshot>()
+  private readonly sourcePids = new Map<string, number[]>()
   private lastSampleAt = 0
   private sampling = false
 
@@ -88,7 +89,29 @@ export class ProcessMetricsSampler {
   clear(): void {
     this.prevCpu.clear()
     this.cache.clear()
+    this.sourcePids.clear()
     this.lastSampleAt = 0
+  }
+
+  clearSource(source: string): void {
+    this.sourcePids.delete(source)
+    if (this.sourcePids.size === 0) {
+      this.clear()
+    }
+  }
+
+  scheduleSource(source: string, pids: number[]): void {
+    const clean = pids.filter((pid) => Number.isInteger(pid) && pid > 0)
+    if (clean.length === 0) {
+      this.sourcePids.delete(source)
+    } else {
+      this.sourcePids.set(source, clean)
+    }
+    const merged: number[] = []
+    for (const list of this.sourcePids.values()) {
+      merged.push(...list)
+    }
+    this.schedule(merged)
   }
 
   schedule(pids: number[]): void {
@@ -142,3 +165,5 @@ export class ProcessMetricsSampler {
       })
   }
 }
+
+export const sharedProcessMetricsSampler = new ProcessMetricsSampler(2000)

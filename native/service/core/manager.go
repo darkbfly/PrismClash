@@ -14,6 +14,7 @@ import (
 
 	"github.com/UruhaLushia/sparkle-service/core/process"
 	"github.com/UruhaLushia/sparkle-service/core/security"
+	psprocess "github.com/shirou/gopsutil/v4/process"
 )
 
 const (
@@ -38,9 +39,12 @@ type CoreManager struct {
 	pidPolling             atomic.Bool
 	startTime              time.Time
 	pid                    atomic.Int32
+	cachedProc             *psprocess.Process
+	cachedProcPID          int32
 	mutex                  sync.Mutex
 	stopChan               chan struct{}
 	restartAttempts        int
+	restartGen             atomic.Uint64
 	trafficMonitorPipeSDDL string
 }
 
@@ -125,6 +129,7 @@ func (cm *CoreManager) StopCore() error {
 }
 
 func (cm *CoreManager) stopCoreLocked() error {
+	cm.restartGen.Add(1)
 	if cm.pid.Load() == 0 && cm.controller == nil && cm.launch == nil && !cm.isRunning.Load() {
 		if err := clearDesiredState(); err != nil {
 			log.Printf("保存核心停止状态失败: %v", err)
@@ -232,6 +237,8 @@ func (cm *CoreManager) cleanupLocked() {
 	cm.cmd = nil
 	cm.startTime = time.Time{}
 	cm.pid.Store(0)
+	cm.cachedProc = nil
+	cm.cachedProcPID = 0
 	cm.isRunning.Store(false)
 }
 
@@ -420,18 +427,29 @@ func (cm *CoreManager) handleProcessExit() {
 	cm.monitoring.Store(false)
 	cm.signalStopLocked()
 	cm.cleanupLocked()
+	gen := cm.restartGen.Load()
 	cm.mutex.Unlock()
 
 	go func() {
 		for retries := range 3 {
+			if cm.restartGen.Load() != gen {
+				return
+			}
 			if retries > 0 {
-				time.Sleep(restartBackoff(retries))
+				timer := time.NewTimer(restartBackoff(retries))
+				<-timer.C
+				if cm.restartGen.Load() != gen {
+					return
+				}
 			}
 			if err := cm.StartCoreWithProfile(&profile, withFileAccess(access)); err != nil {
 				log.Printf("重启核心进程失败 (尝试 %d/3): %v", retries+1, err)
 				continue
 			}
 			log.Println("核心进程已成功重启")
+			return
+		}
+		if cm.restartGen.Load() != gen {
 			return
 		}
 		err := fmt.Errorf("达到最大重试次数，重启失败")

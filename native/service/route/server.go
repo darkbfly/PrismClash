@@ -173,7 +173,8 @@ func StartHTTP(addr string) error {
 	}
 	log.Printf("http 监听地址: %s", addr)
 	server := &http.Server{
-		Handler: router(),
+		Handler:           router(),
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 	return server.Serve(l)
 }
@@ -199,7 +200,8 @@ func StartUnix(addr string) error {
 	log.Printf("unix 监听地址: %s", l.Addr().String())
 
 	server := &http.Server{
-		Handler: router(),
+		Handler:           router(),
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 	pipectx.ConfigureServer(server)
 	serverMu.Lock()
@@ -221,7 +223,8 @@ func StartPipe(addr string) error {
 	log.Printf("pipe 监听地址: %s", l.Addr().String())
 
 	server := &http.Server{
-		Handler: router(),
+		Handler:           router(),
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 	pipectx.ConfigureServer(server)
 	serverMu.Lock()

@@ -24,8 +24,11 @@ const (
 	tcpTableOwnerPIDAll = 5
 	udpTableOwnerPID    = 1
 	maxAncestorDepth    = 16
-	procRefreshTTL      = 2 * time.Second
-	procTombstoneTTL    = 30 * time.Minute
+	procRefreshTTL       = 2 * time.Second
+	procTombstoneTTL     = 30 * time.Minute
+	tcpEndpointCacheTTL  = 1 * time.Second
+	udpEndpointCacheTTL  = 500 * time.Millisecond
+	maxEndpointCacheSize = 4096
 )
 
 var (
@@ -80,12 +83,31 @@ type procTombstone struct {
 	exitedAt time.Time
 }
 
+type endpointCacheKey struct {
+	proto   uint8 // 6 = TCP, 17 = UDP
+	isIPv6  bool
+	srcIP   [16]byte
+	dstIP   [16]byte
+	srcPort uint16
+	dstPort uint16
+}
+
+type endpointCacheEntry struct {
+	pid       uint32
+	expiresAt time.Time
+}
+
 type ProcTracker struct {
 	mu          sync.RWMutex
 	procs       map[uint32]ProcInfo
 	tombstones  map[uint32]procTombstone
 	lastRefresh time.Time
 	refreshing  atomic.Bool
+	epCacheMu   sync.RWMutex
+	epCache     map[endpointCacheKey]endpointCacheEntry
+	tableBufMu  sync.Mutex
+	tcpTableBuf []byte
+	udpTableBuf []byte
 }
 
 var globRegexpCache sync.Map
@@ -94,6 +116,7 @@ func NewProcTracker() *ProcTracker {
 	return &ProcTracker{
 		procs:      make(map[uint32]ProcInfo),
 		tombstones: make(map[uint32]procTombstone),
+		epCache:    make(map[endpointCacheKey]endpointCacheEntry, 256),
 	}
 }
 
@@ -578,30 +601,97 @@ func (t *ProcTracker) ResolvePIDByPort(protocol string, isIPv6 bool, srcPort uin
 	return t.ResolvePIDByEndpoint(protocol, isIPv6, nil, nil, srcPort, 0)
 }
 
+func makeEndpointKey(proto uint8, isIPv6 bool, srcIP, dstIP net.IP, srcPort, dstPort uint16) endpointCacheKey {
+	key := endpointCacheKey{
+		proto:   proto,
+		isIPv6:  isIPv6,
+		srcPort: srcPort,
+		dstPort: dstPort,
+	}
+	if srcIP != nil {
+		if ip16 := srcIP.To16(); ip16 != nil {
+			copy(key.srcIP[:], ip16)
+		}
+	}
+	if proto == 6 && dstIP != nil {
+		if ip16 := dstIP.To16(); ip16 != nil {
+			copy(key.dstIP[:], ip16)
+		}
+	}
+	return key
+}
+
 // ResolvePIDByEndpoint 根据五元组（优先精确匹配，其次源端口回退）查询所属 PID。
 func (t *ProcTracker) ResolvePIDByEndpoint(protocol string, isIPv6 bool, srcIP, dstIP net.IP, srcPort, dstPort uint16) (uint32, bool) {
+	var protoNum uint8
+	var ttl time.Duration
+	switch strings.ToLower(protocol) {
+	case "tcp":
+		protoNum = 6
+		ttl = tcpEndpointCacheTTL
+	case "udp":
+		protoNum = 17
+		ttl = udpEndpointCacheTTL
+	default:
+		return 0, false
+	}
+
+	key := makeEndpointKey(protoNum, isIPv6, srcIP, dstIP, srcPort, dstPort)
+	now := time.Now()
+	t.epCacheMu.RLock()
+	if entry, ok := t.epCache[key]; ok && now.Before(entry.expiresAt) {
+		t.epCacheMu.RUnlock()
+		return entry.pid, entry.pid != 0
+	}
+	t.epCacheMu.RUnlock()
+
 	af := uint32(afInet)
 	if isIPv6 {
 		af = afInet6
 	}
-	switch strings.ToLower(protocol) {
-	case "tcp":
-		return resolveTCPPID(af, srcIP, dstIP, srcPort, dstPort)
-	case "udp":
-		return resolveUDPPID(af, srcIP, srcPort)
-	default:
-		return 0, false
+
+	var pid uint32
+	var found bool
+	t.tableBufMu.Lock()
+	if protoNum == 6 {
+		pid, found = resolveTCPPID(af, srcIP, dstIP, srcPort, dstPort, &t.tcpTableBuf)
+	} else {
+		pid, found = resolveUDPPID(af, srcIP, srcPort, &t.udpTableBuf)
 	}
+	t.tableBufMu.Unlock()
+
+	if found && pid != 0 {
+		t.epCacheMu.Lock()
+		if len(t.epCache) >= maxEndpointCacheSize {
+			for k, v := range t.epCache {
+				if !now.Before(v.expiresAt) {
+					delete(t.epCache, k)
+				}
+			}
+			if len(t.epCache) >= maxEndpointCacheSize {
+				clear(t.epCache)
+			}
+		}
+		t.epCache[key] = endpointCacheEntry{pid: pid, expiresAt: now.Add(ttl)}
+		t.epCacheMu.Unlock()
+	}
+	return pid, found
 }
 
-func resolveTCPPID(af uint32, srcIP, dstIP net.IP, srcPort, dstPort uint16) (uint32, bool) {
+func resolveTCPPID(af uint32, srcIP, dstIP net.IP, srcPort, dstPort uint16, scratch *[]byte) (uint32, bool) {
 	var size uint32
 	r1, _, _ := procGetExtendedTcpTable.Call(0, uintptr(unsafe.Pointer(&size)), 0, uintptr(af), tcpTableOwnerPIDAll, 0)
 	if r1 != uintptr(syscall.ERROR_INSUFFICIENT_BUFFER) && size == 0 {
 		return 0, false
 	}
+	if size == 0 {
+		return 0, false
+	}
 
-	buf := make([]byte, size)
+	if cap(*scratch) < int(size) {
+		*scratch = make([]byte, size)
+	}
+	buf := (*scratch)[:size]
 	r1, _, _ = procGetExtendedTcpTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0, uintptr(af), tcpTableOwnerPIDAll, 0)
 	if r1 != 0 || len(buf) < 4 {
 		return 0, false
@@ -647,6 +737,15 @@ func resolveTCPPID(af uint32, srcIP, dstIP net.IP, srcPort, dstPort uint16) (uin
 
 	src4 := srcIP.To4()
 	dst4 := dstIP.To4()
+	var src4U32, dst4U32 uint32
+	hasSrc4 := src4 != nil
+	hasDst4 := dst4 != nil
+	if hasSrc4 {
+		src4U32 = binary.LittleEndian.Uint32(src4)
+	}
+	if hasDst4 {
+		dst4U32 = binary.LittleEndian.Uint32(dst4)
+	}
 	rowSize := unsafe.Sizeof(mibTCPRowOwnerPID{})
 	for i := uint32(0); i < count; i++ {
 		if offset+rowSize > uintptr(len(buf)) {
@@ -654,10 +753,8 @@ func resolveTCPPID(af uint32, srcIP, dstIP net.IP, srcPort, dstPort uint16) (uin
 		}
 		row := (*mibTCPRowOwnerPID)(unsafe.Pointer(&buf[offset]))
 		if ntohsUint32(row.LocalPort) == srcPort {
-			rowLocal := uint32ToIPv4(row.LocalAddr)
-			rowRemote := uint32ToIPv4(row.RemoteAddr)
-			if dstPort != 0 && ntohsUint32(row.RemotePort) == dstPort && dst4 != nil && rowRemote.Equal(dst4) {
-				if src4 != nil && rowLocal.Equal(src4) {
+			if dstPort != 0 && ntohsUint32(row.RemotePort) == dstPort && hasDst4 && row.RemoteAddr == dst4U32 {
+				if hasSrc4 && row.LocalAddr == src4U32 {
 					return row.OwningPID, true
 				}
 				if fallbackRemotePID == 0 {
@@ -679,14 +776,20 @@ func resolveTCPPID(af uint32, srcIP, dstIP net.IP, srcPort, dstPort uint16) (uin
 	return 0, false
 }
 
-func resolveUDPPID(af uint32, srcIP net.IP, srcPort uint16) (uint32, bool) {
+func resolveUDPPID(af uint32, srcIP net.IP, srcPort uint16, scratch *[]byte) (uint32, bool) {
 	var size uint32
 	r1, _, _ := procGetExtendedUdpTable.Call(0, uintptr(unsafe.Pointer(&size)), 0, uintptr(af), udpTableOwnerPID, 0)
 	if r1 != uintptr(syscall.ERROR_INSUFFICIENT_BUFFER) && size == 0 {
 		return 0, false
 	}
+	if size == 0 {
+		return 0, false
+	}
 
-	buf := make([]byte, size)
+	if cap(*scratch) < int(size) {
+		*scratch = make([]byte, size)
+	}
+	buf := (*scratch)[:size]
 	r1, _, _ = procGetExtendedUdpTable.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0, uintptr(af), udpTableOwnerPID, 0)
 	if r1 != 0 || len(buf) < 4 {
 		return 0, false
@@ -721,6 +824,11 @@ func resolveUDPPID(af uint32, srcIP net.IP, srcPort uint16) (uint32, bool) {
 	}
 
 	src4 := srcIP.To4()
+	var src4U32 uint32
+	hasSrc4 := src4 != nil
+	if hasSrc4 {
+		src4U32 = binary.LittleEndian.Uint32(src4)
+	}
 	rowSize := unsafe.Sizeof(mibUDPRowOwnerPID{})
 	for i := uint32(0); i < count; i++ {
 		if offset+rowSize > uintptr(len(buf)) {
@@ -728,7 +836,7 @@ func resolveUDPPID(af uint32, srcIP net.IP, srcPort uint16) (uint32, bool) {
 		}
 		row := (*mibUDPRowOwnerPID)(unsafe.Pointer(&buf[offset]))
 		if ntohsUint32(row.LocalPort) == srcPort {
-			if src4 != nil && uint32ToIPv4(row.LocalAddr).Equal(src4) {
+			if hasSrc4 && row.LocalAddr == src4U32 {
 				return row.OwningPID, true
 			}
 			if fallbackPID == 0 {
