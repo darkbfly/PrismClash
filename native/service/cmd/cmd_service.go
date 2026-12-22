@@ -217,6 +217,14 @@ var serviceRestartCmd = &cobra.Command{
 			return outputServiceCommandError("restart", "创建服务失败", err)
 		}
 
+		status, statusErr := s.Status()
+		if statusErr == nil && status != kservice.StatusRunning {
+			if err := s.Start(); err != nil {
+				return outputServiceCommandError("restart", "重启服务失败", err)
+			}
+			return outputServiceCommandResult("服务启动成功", serviceCommandStatus{Action: "restart", State: "running"})
+		}
+
 		if err := s.Restart(); err != nil {
 			return outputServiceCommandError("restart", "重启服务失败", err)
 		}

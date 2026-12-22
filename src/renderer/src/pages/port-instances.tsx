@@ -12,7 +12,7 @@ import {
   Surface,
   Switch
 } from '@heroui/react'
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { FaPlus } from 'react-icons/fa6'
 import { LuLayers, LuPencil, LuPlay, LuRotateCw, LuSquare, LuTerminal, LuTrash2 } from 'react-icons/lu'
 import { MdDeleteForever, MdOutlineSpeed } from 'react-icons/md'
@@ -91,9 +91,14 @@ const PortInstances: React.FC = () => {
   const [busyId, setBusyId] = useState<string | null>(null)
   const [proxiesTarget, setProxiesTarget] = useState<PortInstanceConfig | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<PortInstanceConfig | null>(null)
-  const [logsModal, setLogsModal] = useState<{ name: string; lines: string[] } | null>(null)
+  const [logsModal, setLogsModal] = useState<{ id: string; name: string; lines: string[] } | null>(
+    null
+  )
+  const logsPreRef = useRef<HTMLPreElement | null>(null)
+  const logsAutoScrollRef = useRef(true)
   const [proxyDelays, setProxyDelays] = useState<Record<string, number>>({})
   const [testingDelays, setTestingDelays] = useState(false)
+  const [testingProxyName, setTestingProxyName] = useState<string | null>(null)
 
   const { data: profileProxyOptions } = useSWR(
     editing?.profileId ? ['profile-proxy-options', editing.profileId] : null,
@@ -134,10 +139,47 @@ const PortInstances: React.FC = () => {
     return 'text-danger'
   }
 
+  const proxyTypeMap = new Map<string, string>()
+  for (const p of profileProxyOptions?.proxies ?? []) {
+    proxyTypeMap.set(p.name, p.type)
+  }
+  for (const g of profileProxyOptions?.groups ?? []) {
+    if (g.type && !proxyTypeMap.has(g.name)) {
+      proxyTypeMap.set(g.name, g.type)
+    }
+  }
+
   const formatDelayLabel = (delay: number | undefined): string => {
-    if (delay === undefined) return ''
+    if (delay === undefined) return '测速'
     if (delay <= 0) return '超时'
     return `${delay} ms`
+  }
+
+  const handleTestSingleProxy = async (proxyName: string): Promise<void> => {
+    if (!editing) return
+    setTestingProxyName(proxyName)
+    const savedInst = !isCreating ? instances.find((i) => i.id === editing.id) : undefined
+    const canUseInstanceApi = Boolean(
+      savedInst &&
+        statusMap.get(savedInst.id)?.status === 'running' &&
+        savedInst.profileId === editing.profileId
+    )
+    try {
+      if (canUseInstanceApi) {
+        const res = await instanceProxyDelay(editing.id, proxyName)
+        setProxyDelays((prev) => ({ ...prev, [proxyName]: res.delay ?? 0 }))
+        return
+      }
+      const res = await mihomoProxyDelay(proxyName)
+      setProxyDelays((prev) => ({
+        ...prev,
+        [proxyName]: typeof res?.delay === 'number' && res.delay > 0 ? res.delay : 0
+      }))
+    } catch {
+      setProxyDelays((prev) => ({ ...prev, [proxyName]: 0 }))
+    } finally {
+      setTestingProxyName(null)
+    }
   }
 
   const handleTestCandidateProxies = async (): Promise<void> => {
@@ -295,11 +337,35 @@ const PortInstances: React.FC = () => {
   const handleShowLogs = async (inst: PortInstanceConfig): Promise<void> => {
     try {
       const lines = await getPortInstanceLogs(inst.id)
-      setLogsModal({ name: inst.name, lines })
+      logsAutoScrollRef.current = true
+      setLogsModal({ id: inst.id, name: inst.name, lines })
     } catch (e) {
       notify(e, { variant: 'danger' })
     }
   }
+
+  useEffect(() => {
+    if (!logsModal) return
+    const el = logsPreRef.current
+    if (el && logsAutoScrollRef.current) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [logsModal])
+
+  useEffect(() => {
+    const instId = logsModal?.id
+    if (!instId) return
+    const timer = window.setInterval(() => {
+      void getPortInstanceLogs(instId)
+        .then((lines) => {
+          setLogsModal((prev) => (prev && prev.id === instId ? { ...prev, lines } : prev))
+        })
+        .catch(() => {})
+    }, 1500)
+    return (): void => {
+      window.clearInterval(timer)
+    }
+  }, [logsModal?.id])
 
   return (
     <BasePage
@@ -536,7 +602,7 @@ const PortInstances: React.FC = () => {
             className="top-12 h-[calc(100%-48px)]"
           >
             <Modal.Container scroll="inside" className="h-full">
-              <Modal.Dialog className="w-130 max-w-[calc(100vw-32px)]">
+              <Modal.Dialog className="w-170 max-w-[calc(100vw-32px)]">
                 <Modal.Header className="app-drag">
                   <Modal.Heading>{isCreating ? '新增端口实例' : '编辑端口实例'}</Modal.Heading>
                 </Modal.Header>
@@ -622,111 +688,143 @@ const PortInstances: React.FC = () => {
                       </Select.Popover>
                     </Select>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <Label className="block text-sm">默认策略组（可选）</Label>
-                      <Select
-                        aria-label="默认策略组"
-                        value={editing.defaultGroup || '__auto__'}
-                        onChange={(val) => {
-                          const nextGroup = String(val) === '__auto__' ? undefined : String(val)
-                          setProxyDelays({})
-                          setEditing({
-                            ...editing,
-                            defaultGroup: nextGroup,
-                            defaultProxy: undefined
-                          })
-                        }}
-                      >
-                        <Select.Trigger>
-                          <Select.Value className="truncate whitespace-nowrap">
-                            {editing.defaultGroup || '自动匹配 / GLOBAL'}
-                          </Select.Value>
-                          <Select.Indicator />
-                        </Select.Trigger>
-                        <Select.Popover>
-                          <ListBox>
-                            <ListBox.Item id="__auto__" textValue="自动匹配 / GLOBAL">
-                              自动匹配 / GLOBAL
-                              <ListBox.ItemIndicator />
-                            </ListBox.Item>
-                            {selectGroups.map((g) => (
-                              <ListBox.Item key={g.name} id={g.name} textValue={g.name}>
-                                {g.name}
+                  <div className="space-y-2">
+                    <div className="flex items-end justify-between gap-3 flex-wrap">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <Label className="block text-sm">默认策略组（可选）</Label>
+                        <Select
+                          aria-label="默认策略组"
+                          value={editing.defaultGroup || '__auto__'}
+                          onChange={(val) => {
+                            const nextGroup = String(val) === '__auto__' ? undefined : String(val)
+                            setProxyDelays({})
+                            setEditing({
+                              ...editing,
+                              defaultGroup: nextGroup,
+                              defaultProxy: undefined
+                            })
+                          }}
+                        >
+                          <Select.Trigger>
+                            <Select.Value className="truncate whitespace-nowrap">
+                              {editing.defaultGroup || '自动匹配 / GLOBAL'}
+                            </Select.Value>
+                            <Select.Indicator />
+                          </Select.Trigger>
+                          <Select.Popover>
+                            <ListBox>
+                              <ListBox.Item id="__auto__" textValue="自动匹配 / GLOBAL">
+                                自动匹配 / GLOBAL
                                 <ListBox.ItemIndicator />
                               </ListBox.Item>
-                            ))}
-                          </ListBox>
-                        </Select.Popover>
-                      </Select>
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <Label className="block text-sm">默认节点（可选）</Label>
+                              {selectGroups.map((g) => (
+                                <ListBox.Item key={g.name} id={g.name} textValue={g.name}>
+                                  {g.name}
+                                  <ListBox.ItemIndicator />
+                                </ListBox.Item>
+                              ))}
+                            </ListBox>
+                          </Select.Popover>
+                        </Select>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {editing.defaultProxy && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onPress={() => setEditing({ ...editing, defaultProxy: undefined })}
+                          >
+                            清除默认
+                          </Button>
+                        )}
                         <Button
                           size="sm"
-                          variant="ghost"
+                          variant="secondary"
                           isDisabled={testingDelays || candidateProxies.length === 0}
-                          className="h-6 px-2 text-xs"
                           onPress={() => void handleTestCandidateProxies()}
                         >
                           {testingDelays ? (
                             <Spinner size="sm" />
                           ) : (
-                            <MdOutlineSpeed className="text-sm" />
+                            <MdOutlineSpeed className="text-base" />
                           )}
-                          {testingDelays ? '测速中...' : '测速'}
+                          {testingDelays ? '测速中' : '测速本组'}
                         </Button>
                       </div>
-                      <Select
-                        aria-label="默认节点"
-                        value={editing.defaultProxy || '__none__'}
-                        onChange={(val) =>
-                          setEditing({
-                            ...editing,
-                            defaultProxy: String(val) === '__none__' ? undefined : String(val)
-                          })
-                        }
-                      >
-                        <Select.Trigger>
-                          <Select.Value className="truncate whitespace-nowrap">
-                            {editing.defaultProxy
-                              ? `${editing.defaultProxy}${
-                                  proxyDelays[editing.defaultProxy] !== undefined
-                                    ? ` (${formatDelayLabel(proxyDelays[editing.defaultProxy])})`
-                                    : ''
-                                }`
-                              : '沿用订阅默认'}
-                          </Select.Value>
-                          <Select.Indicator />
-                        </Select.Trigger>
-                        <Select.Popover>
-                          <ListBox>
-                            <ListBox.Item id="__none__" textValue="沿用订阅默认">
-                              沿用订阅默认
-                              <ListBox.ItemIndicator />
-                            </ListBox.Item>
-                            {sortedCandidateProxies.map((proxyName) => {
-                              const delay = proxyDelays[proxyName]
-                              return (
-                                <ListBox.Item key={proxyName} id={proxyName} textValue={proxyName}>
-                                  <div className="flex w-full items-center justify-between gap-2 min-w-0">
-                                    <span className="truncate">{proxyName}</span>
-                                    {delay !== undefined && (
-                                      <span
-                                        className={`shrink-0 text-xs tabular-nums ${delayColorClass(delay)}`}
-                                      >
-                                        {formatDelayLabel(delay)}
-                                      </span>
-                                    )}
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-sm">
+                        <Label className="block text-sm">默认节点（可选）</Label>
+                        <span className="truncate text-xs text-default-500">
+                          {editing.defaultProxy ? `已选：${editing.defaultProxy}` : '沿用订阅默认'}
+                        </span>
+                      </div>
+                      {sortedCandidateProxies.length === 0 ? (
+                        <Surface
+                          variant="secondary"
+                          className="rounded-lg p-4 text-center text-sm text-default-500"
+                        >
+                          暂无可选节点，请先选择绑定订阅
+                        </Surface>
+                      ) : (
+                        <div className="grid max-h-64 grid-cols-2 gap-2 overflow-y-auto pr-1">
+                          {sortedCandidateProxies.map((proxyName) => {
+                            const selected = editing.defaultProxy === proxyName
+                            const delay = proxyDelays[proxyName]
+                            const isMemberTesting = testingDelays || testingProxyName === proxyName
+                            const proxyType = proxyTypeMap.get(proxyName) || 'Node'
+                            return (
+                              <Card
+                                key={proxyName}
+                                className={`cursor-pointer border transition-colors ${
+                                  selected
+                                    ? 'border-primary bg-primary/15'
+                                    : 'border-divider hover:bg-default-100'
+                                }`}
+                              >
+                                <Card.Content className="p-2.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <button
+                                      type="button"
+                                      className="min-w-0 flex-1 text-left"
+                                      onClick={() =>
+                                        setEditing({
+                                          ...editing,
+                                          defaultProxy: selected ? undefined : proxyName
+                                        })
+                                      }
+                                    >
+                                      <div className="truncate text-base font-medium">
+                                        {proxyName}
+                                      </div>
+                                      <div className="text-sm text-default-500">{proxyType}</div>
+                                    </button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      isDisabled={isMemberTesting}
+                                      className={`h-6 min-w-16 px-1.5 text-xs ${
+                                        isMemberTesting ? 'text-default-500' : delayColorClass(delay)
+                                      }`}
+                                      onPress={() => void handleTestSingleProxy(proxyName)}
+                                    >
+                                      {isMemberTesting ? (
+                                        <span className="inline-flex items-center gap-1">
+                                          <Spinner size="sm" />
+                                          <span>测速中</span>
+                                        </span>
+                                      ) : (
+                                        formatDelayLabel(delay)
+                                      )}
+                                    </Button>
                                   </div>
-                                  <ListBox.ItemIndicator />
-                                </ListBox.Item>
-                              )
-                            })}
-                          </ListBox>
-                        </Select.Popover>
-                      </Select>
+                                </Card.Content>
+                              </Card>
+                            )
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center justify-between py-1">
@@ -835,7 +933,15 @@ const PortInstances: React.FC = () => {
                   <Modal.Heading>{logsModal.name} · 最近日志</Modal.Heading>
                 </Modal.Header>
                 <Modal.Body>
-                  <pre className="max-h-96 overflow-auto rounded-lg bg-default-100 p-3 text-sm font-mono whitespace-pre-wrap break-all">
+                  <pre
+                    ref={logsPreRef}
+                    onScroll={(e) => {
+                      const el = e.currentTarget
+                      logsAutoScrollRef.current =
+                        el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+                    }}
+                    className="max-h-96 overflow-auto rounded-lg bg-default-100 p-3 text-sm font-mono whitespace-pre-wrap break-all"
+                  >
                     {logsModal.lines.length > 0 ? logsModal.lines.join('\n') : '暂无日志输出'}
                   </pre>
                 </Modal.Body>

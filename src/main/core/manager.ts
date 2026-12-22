@@ -35,7 +35,7 @@ import {
   isServiceUnavailableError,
   type ServiceCoreLaunchProfile
 } from '../service/api'
-import { serviceStatus } from '../service/manager'
+import { serviceStatus, startService } from '../service/manager'
 import { clearAppUpdateServiceFallbackPause, getServiceFallbackPolicy } from '../service/fallback'
 import { appendAppLog, createLogWritable, setMihomoLogSource } from '../utils/log'
 import {
@@ -398,6 +398,19 @@ export async function startCore(detached = false): Promise<Promise<void>[]> {
       serviceCoreRunning = true
     } catch (error) {
       if (isServiceUnavailableError(error)) {
+        try {
+          const status = await serviceStatus()
+          if (status === 'stopped' || status === 'unknown') {
+            await appendAppLog(
+              `[Manager]: Service status is ${status}, auto-starting service once, ${error}\n`
+            )
+            await startService()
+          }
+        } catch (startError) {
+          await appendAppLog(`[Manager]: Auto-start service failed, ${startError}\n`).catch(
+            () => {}
+          )
+        }
         const probe = await waitForServiceCoreConnection(error)
         if (!probe.reachable) {
           return serviceCoreRuntime.fallbackToElevatedCore(detached, probe.error)

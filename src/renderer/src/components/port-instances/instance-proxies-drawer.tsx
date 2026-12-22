@@ -1,5 +1,6 @@
-import { Accordion, Button, Card, Chip, Modal, Spinner } from '@heroui/react'
-import React, { useMemo, useState } from 'react'
+import { Button, Card, Chip, Modal, Spinner } from '@heroui/react'
+import React, { useEffect, useState } from 'react'
+import { IoIosArrowBack } from 'react-icons/io'
 import { MdOutlineSpeed } from 'react-icons/md'
 import useSWR from 'swr'
 import { useAppConfig } from '@renderer/hooks/use-app-config'
@@ -44,24 +45,38 @@ const InstanceProxiesDrawer: React.FC<Props> = ({ instance, onClose }) => {
   const [testingGroup, setTestingGroup] = useState<string | null>(null)
   const [testingProxy, setTestingProxy] = useState<string | null>(null)
   const [switchingKey, setSwitchingKey] = useState<string | null>(null)
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
+  const [initializedExpand, setInitializedExpand] = useState(false)
   const [pendingDefault, setPendingDefault] = useState<{ group: string; proxy: string } | null>(
     null
   )
   const [savingDefault, setSavingDefault] = useState(false)
 
-  const currentSaved = useMemo(() => {
+  useEffect(() => {
+    if (initializedExpand || groups.length === 0) return
+    const initial: Record<string, boolean> = {}
+    for (const g of groups.slice(0, 2)) {
+      initial[g.name] = true
+    }
+    setExpandedGroups(initial)
+    setInitializedExpand(true)
+  }, [groups, initializedExpand])
+
+  const currentSaved = (() => {
     const latest = appConfig?.portInstances?.find((item) => item.id === instance.id) ?? instance
     return {
       group: latest.defaultGroup || '',
       proxy: latest.defaultProxy || ''
     }
-  }, [appConfig?.portInstances, instance])
+  })()
 
   const hasUnsavedChanges =
     pendingDefault !== null &&
     (pendingDefault.group !== currentSaved.group || pendingDefault.proxy !== currentSaved.proxy)
 
-  const defaultExpanded = useMemo(() => groups.slice(0, 2).map((g) => g.name), [groups])
+  const toggleGroup = (groupName: string): void => {
+    setExpandedGroups((prev) => ({ ...prev, [groupName]: !prev[groupName] }))
+  }
 
   const handleSelectProxy = async (groupName: string, proxyName: string): Promise<void> => {
     const key = `${groupName}::${proxyName}`
@@ -141,140 +156,166 @@ const InstanceProxiesDrawer: React.FC<Props> = ({ instance, onClose }) => {
         className="top-12 h-[calc(100%-48px)]"
       >
         <Modal.Container scroll="inside" className="h-full">
-          <Modal.Dialog className="w-180 max-w-[calc(100vw-32px)]">
-            <Modal.Header className="app-drag flex items-center justify-between gap-2">
-              <div>
-                <Modal.Heading>{instance.name} · 节点与策略组</Modal.Heading>
-                <p className="text-sm text-default-500">
+          <Modal.Dialog className="w-180 max-w-[calc(100vw-32px)] overflow-hidden p-0">
+            <Modal.Header className="app-drag flex flex-row items-center justify-between gap-3 border-b border-divider/60 px-5 py-3.5 text-left">
+              <div className="min-w-0">
+                <Modal.Heading className="truncate text-base font-semibold">
+                  {instance.name} · 节点与策略组
+                </Modal.Heading>
+                <p className="text-xs text-default-500">
                   {instance.listen || '127.0.0.1'}:{instance.port}
                 </p>
               </div>
-              <Button size="sm" variant="ghost" onPress={() => void mutate()}>
-                刷新
-              </Button>
             </Modal.Header>
-            <Modal.Body className="py-3">
+            <Modal.Body className="space-y-2.5 bg-default-50/40 px-4 py-3">
               {isLoading ? (
-                <div className="flex items-center justify-center py-10 gap-2 text-sm">
+                <div className="flex items-center justify-center gap-2 py-12 text-sm text-default-500">
                   <Spinner size="sm" />
                   <span>正在加载策略组...</span>
                 </div>
               ) : error ? (
-                <div className="rounded-lg bg-danger/10 p-3 text-sm text-danger">
+                <div className="rounded-xl bg-danger/10 p-3 text-sm text-danger">
                   读取实例策略组失败：{error instanceof Error ? error.message : String(error)}
                 </div>
               ) : groups.length === 0 ? (
-                <p className="py-8 text-center text-sm text-default-500">
+                <p className="py-10 text-center text-sm text-default-500">
                   当前实例暂无可切换的策略组
                 </p>
               ) : (
-                <Accordion allowsMultipleExpanded defaultExpandedKeys={defaultExpanded}>
-                  {groups.map((group) => (
-                    <Accordion.Item key={group.name} id={group.name}>
-                      <Accordion.Heading>
-                        <Accordion.Trigger className="flex w-full items-center justify-between gap-2 py-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="font-semibold truncate">{group.name}</span>
-                            <Chip size="sm" variant="soft">
-                              <Chip.Label>{group.type}</Chip.Label>
-                            </Chip>
-                            {group.now && (
-                              <Chip size="sm" variant="primary">
-                                <Chip.Label>{group.now}</Chip.Label>
-                              </Chip>
+                groups.map((group) => {
+                  const isOpen = Boolean(expandedGroups[group.name])
+                  const isGroupTesting = testingGroup === group.name
+                  return (
+                    <Card
+                      key={group.name}
+                      className="w-full overflow-hidden rounded-xl border border-divider shadow-sm"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(group.name)}
+                        className="flex h-14 w-full items-center justify-between gap-3 px-3.5 text-left transition-colors hover:bg-default-100/70"
+                      >
+                        <div className="flex min-w-0 flex-col justify-center">
+                          <div className="truncate text-base font-semibold leading-5">
+                            <span className="flag-emoji">{group.name}</span>
+                          </div>
+                          <div className="truncate text-xs leading-4 text-default-500">
+                            <span>{group.type}</span>
+                            {group.now ? (
+                              <span className="flag-emoji ml-1.5 inline-block">{group.now}</span>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div
+                          className="flex shrink-0 items-center gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => e.stopPropagation()}
+                        >
+                          <Chip size="sm" data-color="default" variant="soft">
+                            <Chip.Label>{group.all.length}</Chip.Label>
+                          </Chip>
+                          <Button
+                            size="sm"
+                            isIconOnly
+                            variant="ghost"
+                            aria-label="测速本组"
+                            isDisabled={isGroupTesting}
+                            onPress={() => void handleTestGroup(group)}
+                          >
+                            {isGroupTesting ? (
+                              <Spinner size="sm" />
+                            ) : (
+                              <MdOutlineSpeed className="text-lg text-default-500" />
                             )}
-                          </div>
-                          <Accordion.Indicator />
-                        </Accordion.Trigger>
-                      </Accordion.Heading>
-                      <Accordion.Panel>
-                        <Accordion.Body className="space-y-2 pb-3">
-                          <div className="flex justify-end">
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              isDisabled={testingGroup === group.name}
-                              onPress={() => void handleTestGroup(group)}
-                            >
-                              {testingGroup === group.name ? (
-                                <Spinner size="sm" />
-                              ) : (
-                                <MdOutlineSpeed className="text-base" />
-                              )}
-                              测速本组
-                            </Button>
-                          </div>
+                          </Button>
+                          <Button
+                            size="sm"
+                            isIconOnly
+                            variant="ghost"
+                            aria-label={isOpen ? '收起策略组' : '展开策略组'}
+                            onPress={() => toggleGroup(group.name)}
+                          >
+                            <IoIosArrowBack
+                              className={`text-base text-default-500 transition-transform duration-200 ${
+                                isOpen ? '-rotate-90' : ''
+                              }`}
+                            />
+                          </Button>
+                        </div>
+                      </button>
+
+                      {isOpen && (
+                        <div className="border-t border-divider/60 bg-default-50/50 p-2.5">
                           <div className="grid grid-cols-2 gap-2">
                             {group.all.map((member) => {
                               const selected = group.now === member.name
                               const delay = getLatestDelay(member)
                               const isMemberTesting =
-                                testingGroup === group.name || testingProxy === member.name
+                                isGroupTesting || testingProxy === member.name
                               const isSwitching = switchingKey === `${group.name}::${member.name}`
                               return (
-                                <Card
+                                <div
                                   key={member.name}
-                                  className={`cursor-pointer border transition-colors ${
+                                  className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 transition-colors ${
                                     selected
                                       ? 'border-primary bg-primary/15'
-                                      : 'border-divider hover:bg-default-100'
+                                      : 'border-divider bg-background hover:bg-default-100'
                                   }`}
                                 >
-                                  <Card.Content className="p-2.5">
-                                    <div className="flex items-center justify-between gap-2">
-                                      <button
-                                        type="button"
-                                        disabled={isSwitching}
-                                        className="min-w-0 flex-1 text-left"
-                                        onClick={() => void handleSelectProxy(group.name, member.name)}
-                                      >
-                                        <div className="truncate text-base font-medium">
-                                          {member.name}
-                                        </div>
-                                        <div className="text-sm text-default-500">
-                                          {isSwitching ? '切换中...' : member.type}
-                                        </div>
-                                      </button>
-                                      <Button
-                                        size="sm"
-                                        variant="ghost"
-                                        isDisabled={isMemberTesting}
-                                        className={`h-6 min-w-16 px-1.5 text-xs ${isMemberTesting ? 'text-default-500' : delayToneClass(delay)}`}
-                                        onPress={() => void handleTestProxy(member, group.testUrl)}
-                                      >
-                                        {isMemberTesting ? (
-                                          <span className="inline-flex items-center gap-1">
-                                            <Spinner size="sm" />
-                                            <span>测速中</span>
-                                          </span>
-                                        ) : delay === undefined ? (
-                                          '测速'
-                                        ) : delay === 0 ? (
-                                          '超时'
-                                        ) : (
-                                          `${delay} ms`
-                                        )}
-                                      </Button>
+                                  <button
+                                    type="button"
+                                    disabled={isSwitching}
+                                    className="min-w-0 flex-1 text-left"
+                                    onClick={() => void handleSelectProxy(group.name, member.name)}
+                                  >
+                                    <div className="truncate text-sm font-medium leading-5">
+                                      <span className="flag-emoji">{member.name}</span>
                                     </div>
-                                  </Card.Content>
-                                </Card>
+                                    <div className="truncate text-xs leading-4 text-default-500">
+                                      {isSwitching ? '切换中...' : member.type}
+                                    </div>
+                                  </button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    isDisabled={isMemberTesting}
+                                    className={`h-6 min-w-14 shrink-0 px-1.5 text-xs tabular-nums ${
+                                      isMemberTesting ? 'text-default-500' : delayToneClass(delay)
+                                    }`}
+                                    onPress={() => void handleTestProxy(member, group.testUrl)}
+                                  >
+                                    {isMemberTesting ? (
+                                      <span className="inline-flex items-center gap-1">
+                                        <Spinner size="sm" />
+                                        <span>测速中</span>
+                                      </span>
+                                    ) : delay === undefined ? (
+                                      '测速'
+                                    ) : delay === 0 ? (
+                                      '超时'
+                                    ) : (
+                                      `${delay} ms`
+                                    )}
+                                  </Button>
+                                </div>
                               )
                             })}
                           </div>
-                        </Accordion.Body>
-                      </Accordion.Panel>
-                    </Accordion.Item>
-                  ))}
-                </Accordion>
+                        </div>
+                      )}
+                    </Card>
+                  )
+                })
               )}
             </Modal.Body>
-            <Modal.Footer className="flex items-center justify-between gap-2">
-              <div className="min-w-0 text-xs text-default-500 truncate">
+            <Modal.Footer className="flex items-center justify-between gap-2 border-t border-divider/60 px-5 py-3">
+              <div className="min-w-0 truncate text-xs text-default-500">
                 {hasUnsavedChanges && pendingDefault
                   ? `待保存默认：${pendingDefault.group} → ${pendingDefault.proxy}`
                   : null}
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex shrink-0 items-center gap-2">
                 {hasUnsavedChanges && (
                   <Button
                     variant="primary"
