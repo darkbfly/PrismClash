@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -24,6 +25,7 @@ const (
 	udpTableOwnerPID    = 1
 	maxAncestorDepth    = 16
 	procRefreshTTL      = 2 * time.Second
+	procTombstoneTTL    = 30 * time.Minute
 )
 
 var (
@@ -66,21 +68,32 @@ type mibUDP6RowOwnerPID struct {
 }
 
 type ProcInfo struct {
-	PID  uint32
-	PPID uint32
-	Name string
-	Path string
+	PID        uint32
+	PPID       uint32
+	Name       string
+	Path       string
+	CreateTime int64
+}
+
+type procTombstone struct {
+	info     ProcInfo
+	exitedAt time.Time
 }
 
 type ProcTracker struct {
 	mu          sync.RWMutex
 	procs       map[uint32]ProcInfo
+	tombstones  map[uint32]procTombstone
 	lastRefresh time.Time
+	refreshing  atomic.Bool
 }
+
+var globRegexpCache sync.Map
 
 func NewProcTracker() *ProcTracker {
 	return &ProcTracker{
-		procs: make(map[uint32]ProcInfo),
+		procs:      make(map[uint32]ProcInfo),
+		tombstones: make(map[uint32]procTombstone),
 	}
 }
 
@@ -144,31 +157,44 @@ func matchGlobPath(pattern, target string) bool {
 		pat += "**"
 	}
 
-	var re strings.Builder
-	re.WriteByte('^')
-	for i := 0; i < len(pat); i++ {
-		if pat[i] == '*' {
-			if i+1 < len(pat) && pat[i+1] == '*' {
-				if i+2 < len(pat) && pat[i+2] == '/' {
-					re.WriteString("(?:.*/)?")
-					i += 2
+	var compiled *regexp.Regexp
+	if cached, ok := globRegexpCache.Load(pat); ok {
+		compiled, _ = cached.(*regexp.Regexp)
+	} else {
+		var re strings.Builder
+		re.WriteByte('^')
+		for i := 0; i < len(pat); i++ {
+			if pat[i] == '*' {
+				if i+1 < len(pat) && pat[i+1] == '*' {
+					if i+2 < len(pat) && pat[i+2] == '/' {
+						re.WriteString("(?:.*/)?")
+						i += 2
+					} else {
+						re.WriteString(".*")
+						i++
+					}
 				} else {
-					re.WriteString(".*")
-					i++
+					re.WriteString("[^/]*")
 				}
+			} else if pat[i] == '?' {
+				re.WriteString("[^/]")
 			} else {
-				re.WriteString("[^/]*")
+				re.WriteString(regexp.QuoteMeta(string(pat[i])))
 			}
-		} else if pat[i] == '?' {
-			re.WriteString("[^/]")
-		} else {
-			re.WriteString(regexp.QuoteMeta(string(pat[i])))
 		}
-	}
-	re.WriteByte('$')
+		re.WriteByte('$')
 
-	matched, err := regexp.MatchString(re.String(), tgt)
-	return err == nil && matched
+		var err error
+		compiled, err = regexp.Compile(re.String())
+		if err != nil {
+			return false
+		}
+		globRegexpCache.Store(pat, compiled)
+	}
+	if compiled == nil {
+		return false
+	}
+	return compiled.MatchString(tgt)
 }
 
 func splitRuleTokens(input string) []string {
@@ -284,7 +310,7 @@ func (t *ProcTracker) MatchProcessRules(pid uint32, rules []ProcessRule, protoNa
 
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return matchRulesWithMap(pid, rules, t.procs, protoName, dstIP, dstPort)
+	return matchRulesWithHistory(pid, rules, t.procs, t.tombstones, time.Now(), protoName, dstIP, dstPort)
 }
 
 // MatchAllPIDs 按规则返回当前系统中所有匹配（含启用了 IncludeChildren 的子进程）的运行中 PID 列表。
@@ -317,6 +343,7 @@ func (t *ProcTracker) MatchAllPIDs(rules []ProcessRule) map[string][]uint32 {
 			}
 		}
 
+		now := time.Now()
 		cur := info
 		visited := map[uint32]struct{}{pid: {}}
 		for depth := 0; depth < maxAncestorDepth; depth++ {
@@ -327,8 +354,8 @@ func (t *ProcTracker) MatchAllPIDs(rules []ProcessRule) map[string][]uint32 {
 				break
 			}
 			visited[cur.PPID] = struct{}{}
-			parent, exists := t.procs[cur.PPID]
-			if !exists {
+			parent, exists := lookupProcWithHistory(cur.PPID, t.procs, t.tombstones, now)
+			if !exists || !isValidParentChild(parent, cur) {
 				break
 			}
 			for _, rule := range rules {
@@ -352,7 +379,42 @@ func (t *ProcTracker) MatchAllPIDs(rules []ProcessRule) map[string][]uint32 {
 	return out
 }
 
+func sameProcessInstance(a, b ProcInfo) bool {
+	if a.CreateTime != 0 && b.CreateTime != 0 {
+		return a.CreateTime == b.CreateTime
+	}
+	return strings.EqualFold(a.Name, b.Name)
+}
+
+func isValidParentChild(parent, child ProcInfo) bool {
+	if parent.CreateTime != 0 && child.CreateTime != 0 && parent.CreateTime > child.CreateTime {
+		return false
+	}
+	return true
+}
+
+func lookupProcWithHistory(pid uint32, procs map[uint32]ProcInfo, tombstones map[uint32]procTombstone, now time.Time) (ProcInfo, bool) {
+	if info, ok := procs[pid]; ok {
+		return info, true
+	}
+	if tombstones == nil {
+		return ProcInfo{}, false
+	}
+	tb, ok := tombstones[pid]
+	if !ok {
+		return ProcInfo{}, false
+	}
+	if !now.IsZero() && !tb.exitedAt.IsZero() && now.Sub(tb.exitedAt) >= procTombstoneTTL {
+		return ProcInfo{}, false
+	}
+	return tb.info, true
+}
+
 func matchRulesWithMap(pid uint32, rules []ProcessRule, procs map[uint32]ProcInfo, protoName string, dstIP net.IP, dstPort uint16) (ProcessRule, bool) {
+	return matchRulesWithHistory(pid, rules, procs, nil, time.Time{}, protoName, dstIP, dstPort)
+}
+
+func matchRulesWithHistory(pid uint32, rules []ProcessRule, procs map[uint32]ProcInfo, tombstones map[uint32]procTombstone, now time.Time, protoName string, dstIP net.IP, dstPort uint16) (ProcessRule, bool) {
 	info, ok := procs[pid]
 	if !ok {
 		return ProcessRule{}, false
@@ -375,8 +437,8 @@ func matchRulesWithMap(pid uint32, rules []ProcessRule, procs map[uint32]ProcInf
 		}
 		visited[cur.PPID] = struct{}{}
 
-		parent, exists := procs[cur.PPID]
-		if !exists {
+		parent, exists := lookupProcWithHistory(cur.PPID, procs, tombstones, now)
+		if !exists || !isValidParentChild(parent, cur) {
 			break
 		}
 		for _, rule := range rules {
@@ -396,6 +458,16 @@ func (t *ProcTracker) ensureFreshForPID(pid uint32) {
 	fresh := exists && time.Since(t.lastRefresh) < procRefreshTTL
 	t.mu.RUnlock()
 	if fresh {
+		return
+	}
+	// 已知 PID 缓存过期时后台异步刷新，避免在 packetLoop 中周期性阻塞全系统进程快照
+	if exists {
+		if t.refreshing.CompareAndSwap(false, true) {
+			go func() {
+				defer t.refreshing.Store(false)
+				_ = t.Refresh()
+			}()
+		}
 		return
 	}
 	_ = t.Refresh()
@@ -418,41 +490,87 @@ func (t *ProcTracker) Refresh() error {
 	for {
 		pid := entry.ProcessID
 		name := windows.UTF16ToString(entry.ExeFile[:])
-		path := queryProcessPath(pid)
+		path, createTime := queryProcessMeta(pid)
 		nextProcs[pid] = ProcInfo{
-			PID:  pid,
-			PPID: entry.ParentProcessID,
-			Name: name,
-			Path: path,
+			PID:        pid,
+			PPID:       entry.ParentProcessID,
+			Name:       name,
+			Path:       path,
+			CreateTime: createTime,
 		}
 		if err := windows.Process32Next(snap, &entry); err != nil {
 			break
 		}
 	}
 
+	now := time.Now()
 	t.mu.Lock()
+	// 同一进程实例在短时退出或权限抖动导致 Path 为空时，保留旧缓存中的有效 Path
+	for pid, info := range nextProcs {
+		if info.Path != "" {
+			continue
+		}
+		if old, ok := t.procs[pid]; ok && old.Path != "" && sameProcessInstance(old, info) {
+			info.Path = old.Path
+			if info.CreateTime == 0 {
+				info.CreateTime = old.CreateTime
+			}
+			nextProcs[pid] = info
+		}
+	}
+
+	nextTombstones := make(map[uint32]procTombstone, len(t.tombstones))
+	for pid, tb := range t.tombstones {
+		if now.Sub(tb.exitedAt) >= procTombstoneTTL {
+			continue
+		}
+		if _, alive := nextProcs[pid]; alive {
+			continue
+		}
+		nextTombstones[pid] = tb
+	}
+	for pid, old := range t.procs {
+		if pid == 0 || old.Name == "" {
+			continue
+		}
+		if _, alive := nextProcs[pid]; !alive {
+			nextTombstones[pid] = procTombstone{
+				info:     old,
+				exitedAt: now,
+			}
+		}
+	}
+
 	t.procs = nextProcs
-	t.lastRefresh = time.Now()
+	t.tombstones = nextTombstones
+	t.lastRefresh = now
 	t.mu.Unlock()
 	return nil
 }
 
-func queryProcessPath(pid uint32) string {
+func queryProcessMeta(pid uint32) (string, int64) {
 	if pid == 0 || pid == 4 {
-		return ""
+		return "", 0
 	}
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
-		return ""
+		return "", 0
 	}
 	defer windows.CloseHandle(h)
 
+	var path string
 	buf := make([]uint16, windows.MAX_PATH*2)
 	size := uint32(len(buf))
-	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil {
-		return ""
+	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err == nil {
+		path = windows.UTF16ToString(buf[:size])
 	}
-	return windows.UTF16ToString(buf[:size])
+
+	var creation, exit, kernel, user windows.Filetime
+	var createTime int64
+	if err := windows.GetProcessTimes(h, &creation, &exit, &kernel, &user); err == nil {
+		createTime = creation.Nanoseconds()
+	}
+	return path, createTime
 }
 
 // ResolvePIDByPort 根据传输层协议、IP 族及本地源端口查询所属 PID。
