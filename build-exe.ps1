@@ -61,6 +61,27 @@ function Ensure-ModernNode {
 
 Ensure-ModernNode
 
+# 避免 pnpm 11 在构建前自动触发 pnpm install 及 prepare 联网下载资源
+if (-not $env:pnpm_config_verify_deps_before_run) {
+    $env:pnpm_config_verify_deps_before_run = 'false'
+}
+if (-not $env:SKIP_PREPARE) {
+    $env:SKIP_PREPARE = '1'
+}
+
+function Invoke-LocalBin {
+    param(
+        [string]$BinName,
+        [string[]]$BinArgs
+    )
+    $localCmd = Join-Path $PSScriptRoot "node_modules\.bin\$BinName.cmd"
+    if (Test-Path -LiteralPath $localCmd) {
+        & $localCmd @BinArgs
+    } else {
+        pnpm exec $BinName @BinArgs
+    }
+}
+
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
 function Run-Step {
@@ -102,10 +123,29 @@ if ($running) {
     }
 }
 
+# 停止占用 dist\win-unpacked 下 WinDivert64.sys 的内核驱动服务（仅在 -KillRunning 时自动执行）
+$driver = Get-CimInstance Win32_SystemDriver -ErrorAction SilentlyContinue | Where-Object {
+    $_.Name -like '*WinDivert*' -and $_.State -eq 'Running' -and $_.PathName -and $_.PathName.ToLower().Contains($unpackedRoot)
+}
+if ($driver) {
+    if ($KillRunning) {
+        foreach ($drv in $driver) {
+            Write-Host "==> 正在停止内核驱动服务 $($drv.Name)（释放 WinDivert64.sys）..." -ForegroundColor Yellow
+            & sc.exe stop $drv.Name | Out-Host
+        }
+        Start-Sleep -Seconds 1
+    } else {
+        Write-Host "检测到 WinDivert 驱动服务正在运行并锁定输出文件：" -ForegroundColor Yellow
+        $driver | Select-Object Name, State, PathName | Format-Table -AutoSize
+        Write-Host "请先在管理员 PowerShell 执行 sc.exe stop WinDivert，或使用 -KillRunning 参数。" -ForegroundColor Yellow
+        exit 1
+    }
+}
+
 if (-not $SkipNative) {
-    Run-Step "编译 prismclash-service.exe" { pnpm run build:service }
-    Run-Step "编译 prismclash-divert.exe"  { pnpm run build:divert }
-    Run-Step "编译 prismclash-run.exe"     { pnpm run build:run }
+    Run-Step "编译 prismclash-service.exe" { node scripts/build-service.ts }
+    Run-Step "编译 prismclash-divert.exe"  { node scripts/build-divert.ts }
+    Run-Step "编译 prismclash-run.exe"     { node scripts/build-run.ts }
 }
 
 $electronBuilderArgs = @('--publish', 'never', '--win')
@@ -117,15 +157,15 @@ if (Test-Path -LiteralPath (Join-Path $localElectronDist 'electron.exe')) {
 
 if ($FullPackage) {
     Run-Step "编译 Electron 并打包 NSIS / 7z 安装包" {
-        pnpm exec electron-vite build
+        Invoke-LocalBin 'electron-vite' @('build')
         if ($LASTEXITCODE -ne 0) { return }
-        pnpm exec electron-builder @electronBuilderArgs
+        Invoke-LocalBin 'electron-builder' $electronBuilderArgs
     }
 } else {
-    Run-Step "编译 Electron (electron-vite build)" { pnpm exec electron-vite build }
+    Run-Step "编译 Electron (electron-vite build)" { Invoke-LocalBin 'electron-vite' @('build') }
     Run-Step "生成未打包目录 (electron-builder --dir)" {
         $dirArgs = $electronBuilderArgs + '--dir'
-        pnpm exec electron-builder @dirArgs
+        Invoke-LocalBin 'electron-builder' $dirArgs
     }
 }
 
