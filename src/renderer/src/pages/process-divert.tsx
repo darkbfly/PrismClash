@@ -498,7 +498,12 @@ const ProcessDivert: React.FC = () => {
             compatKey="legacy"
             title="启用 WinDivert 进程分流"
             actions={
-              <Chip size="sm" color={status?.running ? 'success' : 'default'} variant="soft">
+              <Chip
+                size="sm"
+                className="ml-2.5"
+                color={status?.running ? 'success' : 'default'}
+                variant="soft"
+              >
                 <Chip.Label>{status?.running ? '运行中' : '未运行'}</Chip.Label>
               </Chip>
             }
