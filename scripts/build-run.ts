@@ -1,6 +1,7 @@
 import { execFileSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
+import { updateBundledNativeManifest } from './native-manifest.ts'
 
 if (process.platform !== 'win32') {
   console.log('[build-run]: Skipping runner build on non-Windows platform')
@@ -33,4 +34,5 @@ execFileSync('go', ['build', '-trimpath', '-ldflags', '-s -w -H=windowsgui', '-o
   }
 })
 
+updateBundledNativeManifest(outFilesDir, 'run', outExe)
 console.log('[build-run]: Done')

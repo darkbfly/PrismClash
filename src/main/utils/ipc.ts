@@ -185,6 +185,13 @@ import {
 } from '../core/instanceApi'
 import { getDivertStatus, setDivertEnabled, syncDivertFromConfig } from '../sys/divert'
 import {
+  checkNativeUpdates,
+  getLocalNativeStates,
+  resetNativeComponent,
+  upgradeAllNativeComponents,
+  upgradeNativeComponent
+} from '../sys/nativeUpdater'
+import {
   operationData,
   runWebhookOperation,
   testWebhook,
@@ -565,4 +572,13 @@ export function registerIpcMainHandlers(): void {
     ipcErrorWrapper(setDivertEnabled)(enabled)
   )
   handle('getProcessDivertStatus', ipcErrorWrapper(getDivertStatus))
+  handle('getLocalNativeStates', ipcErrorWrapper(getLocalNativeStates))
+  handle('checkNativeUpdates', ipcErrorWrapper(checkNativeUpdates))
+  handle('upgradeNativeComponent', (_e, component: NativeComponentId) =>
+    ipcErrorWrapper(upgradeNativeComponent)(component)
+  )
+  handle('upgradeAllNativeComponents', ipcErrorWrapper(upgradeAllNativeComponents))
+  handle('resetNativeComponent', (_e, component: NativeComponentId) =>
+    ipcErrorWrapper(resetNativeComponent)(component)
+  )
 }

@@ -317,3 +317,25 @@ interface ProcessDivertStatus {
   ruleStats?: Record<string, ProcessDivertRuleStat>
   error?: string
 }
+
+type NativeComponentId = 'divert' | 'service' | 'run'
+
+interface NativeComponentUpdateInfo {
+  component: NativeComponentId
+  label: string
+  supported: boolean
+  currentSource: 'bundled' | 'updated'
+  currentPath: string
+  currentVersion: string
+  currentSha256?: string
+  latestVersion?: string
+  latestSha256?: string
+  latestSize?: number
+  publishedAt?: string
+  hasUpdate: boolean
+}
+
+interface NativeUpdateSummary {
+  checkedAt?: string
+  items: NativeComponentUpdateInfo[]
+}

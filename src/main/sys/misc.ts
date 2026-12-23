@@ -11,7 +11,7 @@ import {
   overridePath,
   profilePath,
   resourcesDir,
-  resourcesFilesDir,
+  resolveNativeBinaryPath,
   taskDir
 } from '../utils/dirs'
 import { copyFileSync, writeFileSync } from 'fs'
@@ -334,7 +334,7 @@ function prepareElevateTaskFile(): string {
   const taskFilePath = path.join(taskDir(), `prismclash-run.xml`)
   writeFileSync(taskFilePath, Buffer.from(`\ufeff${elevateTaskXml}`, 'utf-16le'))
   copyFileSync(
-    path.join(resourcesFilesDir(), 'prismclash-run.exe'),
+    resolveNativeBinaryPath('run'),
     path.join(taskDir(), 'prismclash-run.exe')
   )
   return taskFilePath

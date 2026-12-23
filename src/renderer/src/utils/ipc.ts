@@ -821,4 +821,32 @@ export async function previewWildcardExe(pattern: string): Promise<{
   return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('previewWildcardExe', pattern))
 }
 
+export async function getLocalNativeStates(): Promise<NativeUpdateSummary> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('getLocalNativeStates'))
+}
+
+export async function checkNativeUpdates(): Promise<NativeUpdateSummary> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('checkNativeUpdates'))
+}
+
+export async function upgradeNativeComponent(
+  component: NativeComponentId
+): Promise<NativeComponentUpdateInfo> {
+  return ipcErrorWrapper(
+    await window.electron.ipcRenderer.invoke('upgradeNativeComponent', component)
+  )
+}
+
+export async function upgradeAllNativeComponents(): Promise<NativeUpdateSummary> {
+  return ipcErrorWrapper(await window.electron.ipcRenderer.invoke('upgradeAllNativeComponents'))
+}
+
+export async function resetNativeComponent(
+  component: NativeComponentId
+): Promise<NativeComponentUpdateInfo> {
+  return ipcErrorWrapper(
+    await window.electron.ipcRenderer.invoke('resetNativeComponent', component)
+  )
+}
+
 window.alert = alert

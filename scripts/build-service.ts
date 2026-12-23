@@ -1,6 +1,7 @@
 import { execFileSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
+import { updateBundledNativeManifest } from './native-manifest.ts'
 
 const cwd = process.cwd()
 const serviceDir = path.join(cwd, 'native', 'service')
@@ -32,4 +33,7 @@ execFileSync('go', ['build', '-trimpath', '-ldflags', '-s -w', '-o', outBin, '.'
   }
 })
 
+if (isWin) {
+  updateBundledNativeManifest(outFilesDir, 'service', outBin)
+}
 console.log('[build-service]: Done')

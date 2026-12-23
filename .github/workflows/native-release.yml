@@ -1,0 +1,176 @@
+name: Native Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: 'Native component to build and publish'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - divert
+          - service
+          - run
+      version:
+        description: 'Optional version label (defaults to YYYY.MM.DD-<short_sha>)'
+        required: false
+        type: string
+  push:
+    branches:
+      - master
+    paths:
+      - 'native/**'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: native-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: '0'
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: native/divert/go.mod
+          cache-dependency-path: |
+            native/divert/go.sum
+            native/service/go.sum
+
+      - name: Determine Components and Build
+        id: build
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          EVENT_SHA: ${{ github.sha }}
+          INPUT_COMPONENT: ${{ inputs.component }}
+          INPUT_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          DATE_VER=$(TZ=Asia/Hong_Kong date +%Y.%m.%d)
+          VERSION=${INPUT_VERSION:-"${DATE_VER}-${SHORT_SHA}"}
+          PUBLISHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+          mkdir -p dist-native
+
+          # Fetch existing manifest if native-latest already exists
+          if gh release download native-latest -p native-manifest.json -D dist-native >/dev/null 2>&1; then
+            cp dist-native/native-manifest.json dist-native/prev-manifest.json
+          else
+            echo '{"updatedAt":"","components":{}}' > dist-native/prev-manifest.json
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$INPUT_COMPONENT" == "all" ]]; then
+              COMPONENTS="divert service run"
+            else
+              COMPONENTS="$INPUT_COMPONENT"
+            fi
+          else
+            # On push, if native-latest had no manifest yet or force/new push, build all; otherwise diff full push range
+            if [[ "$(jq '.components | length' dist-native/prev-manifest.json)" -eq 0 || -z "$EVENT_BEFORE" || "$EVENT_BEFORE" == "0000000000000000000000000000000000000000" ]]; then
+              COMPONENTS="divert service run"
+            else
+              COMPONENTS=""
+              CHANGED=$(git diff --name-only "$EVENT_BEFORE" "$EVENT_SHA" -- native/ || true)
+              for c in divert service run; do
+                if echo "$CHANGED" | grep -q "^native/${c}/"; then
+                  COMPONENTS="$COMPONENTS $c"
+                fi
+              done
+              COMPONENTS=$(echo "$COMPONENTS" | xargs)
+              if [[ -z "$COMPONENTS" ]]; then
+                echo "No native component changes detected."
+                echo "has_assets=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+          fi
+
+          cp dist-native/prev-manifest.json dist-native/native-manifest.json
+
+          build_component() {
+            local comp="$1"
+            local exe_name="prismclash-${comp}.exe"
+            local zip_name="prismclash-${comp}-windows-amd64.zip"
+            local ldflags="-s -w"
+            if [[ "$comp" == "run" ]]; then
+              ldflags="-s -w -H=windowsgui"
+            fi
+
+            echo "Building ${exe_name} (${VERSION})..."
+            mkdir -p "dist-native/${comp}"
+            (
+              cd "native/${comp}"
+              GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${ldflags}" -o "../../dist-native/${comp}/${exe_name}" .
+            )
+
+            local exe_sha256
+            exe_sha256=$(sha256sum "dist-native/${comp}/${exe_name}" | awk '{print $1}')
+
+            (
+              cd "dist-native/${comp}"
+              zip -9 "../${zip_name}" "${exe_name}"
+            )
+
+            local zip_sha256 zip_size
+            zip_sha256=$(sha256sum "dist-native/${zip_name}" | awk '{print $1}')
+            zip_size=$(stat -c%s "dist-native/${zip_name}")
+
+            jq \
+              --arg comp "$comp" \
+              --arg version "$VERSION" \
+              --arg commit "$SHORT_SHA" \
+              --arg exeSha256 "$exe_sha256" \
+              --arg zipSha256 "$zip_sha256" \
+              --arg assetName "$zip_name" \
+              --arg publishedAt "$PUBLISHED_AT" \
+              --argjson size "$zip_size" \
+              '.updatedAt = $publishedAt | .components[$comp] = {
+                version: $version,
+                commit: $commit,
+                exeSha256: $exeSha256,
+                zipSha256: $zipSha256,
+                size: $size,
+                assetName: $assetName,
+                publishedAt: $publishedAt
+              }' dist-native/native-manifest.json > dist-native/native-manifest.tmp.json
+            mv dist-native/native-manifest.tmp.json dist-native/native-manifest.json
+          }
+
+          for comp in $COMPONENTS; do
+            build_component "$comp"
+          done
+
+          echo "has_assets=true" >> "$GITHUB_OUTPUT"
+          echo "components=$COMPONENTS" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Native Release
+        if: steps.build.outputs.has_assets == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: native-latest
+          name: Native Components (${{ steps.build.outputs.version }})
+          body: |
+            独立发布的 Windows x64 Native 组件（供 PrismClash 主控单独热更新使用）：
+            - 本次更新组件：`${{ steps.build.outputs.components }}`
+            - 版本标签：`${{ steps.build.outputs.version }}`
+          files: |
+            dist-native/native-manifest.json
+            dist-native/*.zip
+          prerelease: false

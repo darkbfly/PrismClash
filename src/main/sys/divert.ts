@@ -10,7 +10,7 @@ import { getControledMihomoConfig, getPortInstances, getProcessDivertConfig, sav
 import { getPrimaryCorePid } from '../core/manager'
 import { getRunningInstancePids, setInstanceRuntimeChangeListener } from '../core/instanceManager'
 import { stopChildProcess } from '../core/process-control'
-import { resourcesFilesDir } from '../utils/dirs'
+import { resolveNativeBinaryPath } from '../utils/dirs'
 import { appendAppLog } from '../utils/log'
 import { showNotification } from '../utils/notification'
 import { sharedProcessMetricsSampler } from '../utils/processMetrics'
@@ -36,7 +36,7 @@ function serializeDivertOp<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 function divertBinaryPath(): string {
-  return path.join(resourcesFilesDir(), 'prismclash-divert.exe')
+  return resolveNativeBinaryPath('divert')
 }
 
 let cachedIsAdmin: boolean | null = null
@@ -75,7 +75,7 @@ async function spawnSidecar(): Promise<SidecarRuntime> {
     binPath,
     ['--listen', '127.0.0.1:0', '--parent-pid', String(process.pid), '--token', token],
     {
-      cwd: resourcesFilesDir(),
+      cwd: path.dirname(binPath),
       windowsHide: true
     }
   )
@@ -407,6 +407,23 @@ export async function stopDivert(): Promise<void> {
     await stopSidecarInternal()
     emitStatus(await getDivertStatus())
   })
+}
+
+export async function stopDivertForUpgrade(): Promise<boolean> {
+  return await serializeDivertOp(async () => {
+    const wasRunning = runtime !== null
+    await stopSidecarInternal()
+    emitStatus(await getDivertStatus())
+    return wasRunning
+  })
+}
+
+export async function restartDivertAfterUpgrade(wasRunning: boolean): Promise<void> {
+  if (!wasRunning) {
+    emitStatus(await getDivertStatus())
+    return
+  }
+  await syncDivertFromConfig()
 }
 
 export function initDivertWatchers(): void {

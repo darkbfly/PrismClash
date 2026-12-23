@@ -13,6 +13,7 @@ import SiderConfig from '@renderer/components/settings/sider-config'
 import SubStoreConfig from '@renderer/components/settings/substore-config'
 import AppearanceConfig from '@renderer/components/settings/appearance-confis'
 import WebhookConfigPanel from '@renderer/components/settings/webhook-config'
+import NativeComponentsConfig from '@renderer/components/settings/native-components'
 
 const Settings: React.FC = () => {
   return (
@@ -66,6 +67,7 @@ const Settings: React.FC = () => {
       <WebdavConfig />
       <WebhookConfigPanel />
       <AdvancedSettings />
+      <NativeComponentsConfig />
       <ShortcutConfig />
       <Actions />
     </BasePage>

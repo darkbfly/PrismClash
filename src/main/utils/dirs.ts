@@ -1,5 +1,5 @@
 import { is } from '@electron-toolkit/utils'
-import { constants, existsSync, mkdirSync, type BigIntStats } from 'fs'
+import { constants, existsSync, mkdirSync, readFileSync, type BigIntStats } from 'fs'
 import { access, copyFile, mkdtemp, readFile, readdir, rm, stat } from 'fs/promises'
 import { app } from 'electron'
 import path from 'path'
@@ -153,10 +153,95 @@ function systemCorePath(): string {
   return systemCorePath || systemCoreDefaultPath
 }
 
+const VALID_NATIVE_COMPONENTS = new Set<string>(['divert', 'service', 'run'])
+
+export function assertValidNativeComponent(
+  component: string
+): asserts component is 'divert' | 'service' | 'run' {
+  if (!VALID_NATIVE_COMPONENTS.has(component)) {
+    throw new Error(`非法的 Native 组件名称: ${component}`)
+  }
+}
+
+export function nativeUserDir(): string {
+  return path.join(dataDir(), 'native')
+}
+
+export function nativeComponentDir(component: 'divert' | 'service' | 'run'): string {
+  assertValidNativeComponent(component)
+  return path.join(nativeUserDir(), component)
+}
+
+export function nativeBundledPath(component: 'divert' | 'service' | 'run'): string {
+  assertValidNativeComponent(component)
+  const isWin = process.platform === 'win32'
+  return path.join(resourcesFilesDir(), `prismclash-${component}${isWin ? '.exe' : ''}`)
+}
+
+export function nativeUpdatedPath(component: 'divert' | 'service' | 'run'): string {
+  assertValidNativeComponent(component)
+  const isWin = process.platform === 'win32'
+  return path.join(nativeComponentDir(component), `prismclash-${component}${isWin ? '.exe' : ''}`)
+}
+
+function readTimestampMs(filePath: string, component: 'divert' | 'service' | 'run', field: 'buildTime' | 'publishedAt'): number | null {
+  if (!existsSync(filePath)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf-8')) as {
+      components?: Record<string, Record<string, unknown>>
+    }
+    const raw = parsed.components?.[component]?.[field]
+    if (typeof raw !== 'string') return null
+    const ms = Date.parse(raw)
+    return Number.isFinite(ms) ? ms : null
+  } catch {
+    return null
+  }
+}
+
+export function getNativeBinaryInfo(component: 'divert' | 'service' | 'run'): {
+  path: string
+  source: 'bundled' | 'updated'
+} {
+  assertValidNativeComponent(component)
+  const bundled = nativeBundledPath(component)
+  if (process.platform !== 'win32') {
+    return { path: bundled, source: 'bundled' }
+  }
+
+  const updated = nativeUpdatedPath(component)
+  if (!existsSync(updated)) {
+    return { path: bundled, source: 'bundled' }
+  }
+
+  const updatedMs = readTimestampMs(
+    path.join(nativeUserDir(), 'native-manifest.json'),
+    component,
+    'publishedAt'
+  )
+  if (updatedMs === null && existsSync(bundled)) {
+    return { path: bundled, source: 'bundled' }
+  }
+
+  const bundledMs = readTimestampMs(
+    path.join(resourcesFilesDir(), 'bundled-native-manifest.json'),
+    component,
+    'buildTime'
+  )
+  if (bundledMs !== null && updatedMs !== null && bundledMs > updatedMs && existsSync(bundled)) {
+    return { path: bundled, source: 'bundled' }
+  }
+
+  return { path: updated, source: 'updated' }
+}
+
+export function resolveNativeBinaryPath(component: 'divert' | 'service' | 'run'): string {
+  return getNativeBinaryInfo(component).path
+}
+
 export function servicePath(): string {
   if (systemCoreOnlyBuild) return systemServicePath
-  const isWin = process.platform === 'win32'
-  return path.join(resourcesFilesDir(), `prismclash-service${isWin ? '.exe' : ''}`)
+  return resolveNativeBinaryPath('service')
 }
 
 export function serviceAuthStorePath(): string {

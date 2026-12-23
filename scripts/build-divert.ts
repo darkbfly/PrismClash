@@ -1,6 +1,7 @@
 import { execFileSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
+import { updateBundledNativeManifest } from './native-manifest.ts'
 
 if (process.platform !== 'win32') {
   console.log('[build-divert]: Skipping WinDivert build on non-Windows platform')
@@ -49,4 +50,5 @@ for (const assetName of ['WinDivert.dll', 'WinDivert64.sys']) {
   fs.copyFileSync(src, dst)
 }
 
+updateBundledNativeManifest(outFilesDir, 'divert', outExe)
 console.log('[build-divert]: Done')
