@@ -8,13 +8,6 @@ on:
         required: true
         default: rolling
         type: string
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - 'README.md'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/workflows/issues.yml'
 
 permissions:
   contents: write
