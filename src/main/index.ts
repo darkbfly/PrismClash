@@ -5,6 +5,7 @@ import { getAppConfig } from './config'
 import { quitWithoutCore, startCore, stopCore } from './core/manager'
 import { syncAllInstances } from './core/instanceManager'
 import { initDivertWatchers, syncDivertFromConfig } from './sys/divert'
+import { sharedProcessMetricsSampler } from './utils/processMetrics'
 import { stopNetworkDetection } from './core/network'
 import { disableSysProxySync, triggerSysProxy } from './sys/sysproxy'
 import icon from '../../resources/icon.png?asset'
@@ -307,6 +308,22 @@ export async function createWindow(appConfig?: AppConfig): Promise<void> {
     const initialContentPromise = waitForInitialContent(mainWindow)
     mainWindow.webContents.on('did-fail-load', () => {
       mainWindow?.webContents.reload()
+    })
+
+    mainWindow.on('hide', () => {
+      sharedProcessMetricsSampler.setBackgroundMode(true)
+    })
+
+    mainWindow.on('minimize', () => {
+      sharedProcessMetricsSampler.setBackgroundMode(true)
+    })
+
+    mainWindow.on('show', () => {
+      sharedProcessMetricsSampler.setBackgroundMode(false)
+    })
+
+    mainWindow.on('restore', () => {
+      sharedProcessMetricsSampler.setBackgroundMode(false)
     })
 
     mainWindow.on('close', async (event) => {

@@ -13,7 +13,15 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const winDivertLayerNetwork = 0
+const (
+	winDivertLayerNetwork      = 0
+	winDivertParamQueueLength  = 0
+	winDivertParamQueueTime    = 1
+	winDivertParamQueueSize    = 2
+	defaultDivertQueueLength   = 16384
+	defaultDivertQueueTimeMs   = 4000
+	defaultDivertQueueSizeByte = 33554432 // 32 MiB
+)
 
 // Address 对应 WinDivert 2.2 的 WINDIVERT_ADDRESS 结构（64位下共 80 字节）。
 type Address struct {
@@ -57,11 +65,12 @@ func (a *Address) SetChecksumFlags(ip, tcp, udp bool) {
 }
 
 type WinDivertDLL struct {
-	dll       *windows.LazyDLL
-	procOpen  *windows.LazyProc
-	procRecv  *windows.LazyProc
-	procSend  *windows.LazyProc
-	procClose *windows.LazyProc
+	dll          *windows.LazyDLL
+	procOpen     *windows.LazyProc
+	procRecv     *windows.LazyProc
+	procSend     *windows.LazyProc
+	procClose    *windows.LazyProc
+	procSetParam *windows.LazyProc
 }
 
 var (
@@ -84,11 +93,12 @@ func LoadWinDivert() (*WinDivertDLL, error) {
 		return nil, fmt.Errorf("load %s: %w", dllPath, err)
 	}
 	wdInst = &WinDivertDLL{
-		dll:       dll,
-		procOpen:  dll.NewProc("WinDivertOpen"),
-		procRecv:  dll.NewProc("WinDivertRecv"),
-		procSend:  dll.NewProc("WinDivertSend"),
-		procClose: dll.NewProc("WinDivertClose"),
+		dll:          dll,
+		procOpen:     dll.NewProc("WinDivertOpen"),
+		procRecv:     dll.NewProc("WinDivertRecv"),
+		procSend:     dll.NewProc("WinDivertSend"),
+		procClose:    dll.NewProc("WinDivertClose"),
+		procSetParam: dll.NewProc("WinDivertSetParam"),
 	}
 	return wdInst, nil
 }
@@ -157,6 +167,18 @@ func (w *WinDivertDLL) Send(h windows.Handle, pkt []byte, addr *Address) (int, e
 		return 0, callErr
 	}
 	return int(sendLen), nil
+}
+
+func (w *WinDivertDLL) SetParam(h windows.Handle, param uint32, value uint64) error {
+	r1, _, callErr := w.procSetParam.Call(
+		uintptr(h),
+		uintptr(param),
+		uintptr(value),
+	)
+	if r1 == 0 {
+		return callErr
+	}
+	return nil
 }
 
 func (w *WinDivertDLL) Close(h windows.Handle) error {

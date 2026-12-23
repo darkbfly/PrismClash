@@ -182,7 +182,28 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("start tcp relay: %w", err)
 	}
 
-	filter := fmt.Sprintf("(outbound and !loopback and (tcp or udp)) or (tcp and tcp.SrcPort == %d)", port4)
+	outboundFilter := "outbound and !loopback and (tcp or udp)"
+	if len(m.excludedPrt) > 0 {
+		count := 0
+		for pt := range m.excludedPrt {
+			if pt == 0 {
+				continue
+			}
+			outboundFilter = fmt.Sprintf("%s and !(tcp and tcp.DstPort == %d) and !(udp and udp.DstPort == %d)", outboundFilter, pt, pt)
+			count++
+			if count >= 24 {
+				break
+			}
+		}
+	}
+	if m.cfg.BypassPrivateNetwork {
+		outboundFilter = fmt.Sprintf(
+			"(%s) and (ipv6 or (!(ip.DstAddr >= 10.0.0.0 and ip.DstAddr <= 10.255.255.255) and !(ip.DstAddr >= 172.16.0.0 and ip.DstAddr <= 172.31.255.255) and !(ip.DstAddr >= 192.168.0.0 and ip.DstAddr <= 192.168.255.255)))",
+			outboundFilter,
+		)
+	}
+
+	filter := fmt.Sprintf("(%s) or (tcp and tcp.SrcPort == %d)", outboundFilter, port4)
 	if port6 != 0 {
 		filter = fmt.Sprintf("%s or (tcp and tcp.SrcPort == %d)", filter, port6)
 	}
@@ -192,6 +213,16 @@ func (m *Manager) Start() error {
 		m.tcpRelay.Stop()
 		m.lastError = err.Error()
 		return err
+	}
+
+	if err := dll.SetParam(h, winDivertParamQueueLength, defaultDivertQueueLength); err != nil {
+		log.Printf("[divert] set queue length param failed: %v", err)
+	}
+	if err := dll.SetParam(h, winDivertParamQueueTime, defaultDivertQueueTimeMs); err != nil {
+		log.Printf("[divert] set queue time param failed: %v", err)
+	}
+	if err := dll.SetParam(h, winDivertParamQueueSize, defaultDivertQueueSizeByte); err != nil {
+		log.Printf("[divert] set queue size param failed: %v", err)
 	}
 
 	m.dll = dll

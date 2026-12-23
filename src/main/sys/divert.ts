@@ -13,7 +13,11 @@ import { stopChildProcess } from '../core/process-control'
 import { resolveNativeBinaryPath } from '../utils/dirs'
 import { appendAppLog } from '../utils/log'
 import { showNotification } from '../utils/notification'
-import { sharedProcessMetricsSampler } from '../utils/processMetrics'
+import {
+  registerNativeMetricsProvider,
+  sharedProcessMetricsSampler,
+  type RawProcessMetric
+} from '../utils/processMetrics'
 
 interface SidecarRuntime {
   child: ChildProcess
@@ -426,7 +430,38 @@ export async function restartDivertAfterUpgrade(wasRunning: boolean): Promise<vo
   await syncDivertFromConfig()
 }
 
+async function fetchMetricsViaDivert(
+  pids: number[]
+): Promise<Map<number, RawProcessMetric> | null> {
+  if (!runtime) {
+    return null
+  }
+  const res = await runtime.client.get<Record<string, { memoryBytes?: number; cpuSec?: number }>>(
+    '/metrics',
+    {
+      params: { pids: pids.join(',') },
+      timeout: 2000
+    }
+  )
+  const out = new Map<number, RawProcessMetric>()
+  const data = res.data
+  if (data && typeof data === 'object') {
+    for (const [key, val] of Object.entries(data)) {
+      const pid = Number(key)
+      if (!Number.isInteger(pid) || pid <= 0 || !val) continue
+      out.set(pid, {
+        memoryBytes: typeof val.memoryBytes === 'number' ? val.memoryBytes : 0,
+        cpuSec: typeof val.cpuSec === 'number' ? val.cpuSec : 0
+      })
+    }
+  }
+  return out
+}
+
 export function initDivertWatchers(): void {
+  if (process.platform === 'win32') {
+    registerNativeMetricsProvider(fetchMetricsViaDivert)
+  }
   setInstanceRuntimeChangeListener(() => {
     if (runtime) {
       void syncDivertFromConfig().catch(() => {})

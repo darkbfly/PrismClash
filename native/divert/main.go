@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -51,6 +53,22 @@ func main() {
 	mux.HandleFunc("GET /status", authWrap(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(mgr.Status())
+	}))
+
+	mux.HandleFunc("GET /metrics", authWrap(func(w http.ResponseWriter, r *http.Request) {
+		raw := strings.TrimSpace(r.URL.Query().Get("pids"))
+		var pids []uint32
+		if raw != "" {
+			for _, part := range strings.Split(raw, ",") {
+				p, err := strconv.ParseUint(strings.TrimSpace(part), 10, 32)
+				if err == nil && p > 0 {
+					pids = append(pids, uint32(p))
+				}
+			}
+		}
+		metrics := collectProcessMetrics(pids)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(metrics)
 	}))
 
 	mux.HandleFunc("POST /config", authWrap(func(w http.ResponseWriter, r *http.Request) {

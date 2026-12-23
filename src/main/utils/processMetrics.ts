@@ -9,15 +9,34 @@ export interface ProcessMetricSnapshot {
   cpuPercent: number
 }
 
-interface RawProcessMetric {
+export interface RawProcessMetric {
   memoryBytes: number
   cpuSec: number
+}
+
+export type NativeMetricsProvider = (pids: number[]) => Promise<Map<number, RawProcessMetric> | null>
+
+let nativeMetricsProvider: NativeMetricsProvider | null = null
+
+export function registerNativeMetricsProvider(provider: NativeMetricsProvider | null): void {
+  nativeMetricsProvider = provider
 }
 
 export async function fetchProcessMetrics(pids: number[]): Promise<Map<number, RawProcessMetric>> {
   const result = new Map<number, RawProcessMetric>()
   const uniquePids = Array.from(new Set(pids.filter((pid) => Number.isInteger(pid) && pid > 0)))
   if (uniquePids.length === 0) return result
+
+  if (nativeMetricsProvider) {
+    try {
+      const nativeResult = await nativeMetricsProvider(uniquePids)
+      if (nativeResult) {
+        return nativeResult
+      }
+    } catch {
+      // Fallback to PowerShell / ps if native sidecar metrics endpoint is unavailable.
+    }
+  }
 
   if (process.platform === 'win32') {
     const filterExpr = uniquePids.map((pid) => `IDProcess=${pid}`).join(' OR ')
@@ -78,8 +97,22 @@ export class ProcessMetricsSampler {
   private readonly sourcePids = new Map<string, number[]>()
   private lastSampleAt = 0
   private sampling = false
+  private backgroundMode = false
 
-  constructor(private readonly intervalMs = 2000) {}
+  constructor(
+    private readonly intervalMs = 2000,
+    private readonly fallbackIntervalMs = 5000,
+    private readonly backgroundIntervalMs = 15000
+  ) {}
+
+  setBackgroundMode(isBackground: boolean): void {
+    this.backgroundMode = isBackground
+  }
+
+  private effectiveIntervalMs(): number {
+    if (this.backgroundMode) return this.backgroundIntervalMs
+    return nativeMetricsProvider ? this.intervalMs : this.fallbackIntervalMs
+  }
 
   get(pid: number | undefined): ProcessMetricSnapshot | undefined {
     if (!pid || pid <= 0) return undefined
@@ -116,7 +149,7 @@ export class ProcessMetricsSampler {
 
   schedule(pids: number[]): void {
     const now = Date.now()
-    if (this.sampling || now - this.lastSampleAt < this.intervalMs) {
+    if (this.sampling || now - this.lastSampleAt < this.effectiveIntervalMs()) {
       return
     }
     const uniquePids = Array.from(new Set(pids.filter((pid) => Number.isInteger(pid) && pid > 0)))

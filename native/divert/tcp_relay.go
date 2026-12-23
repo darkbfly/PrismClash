@@ -10,6 +10,13 @@ import (
 	"time"
 )
 
+var tcpRelayBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 32*1024)
+		return &buf
+	},
+}
+
 type TCPNatKey struct {
 	IsIPv6  bool
 	SrcPort uint16
@@ -284,7 +291,9 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, isIPv6 bool) {
 				},
 			}
 		}
-		_, _ = io.Copy(dst, clientConn)
+		bufPtr := tcpRelayBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(dst, clientConn, *bufPtr)
+		tcpRelayBufPool.Put(bufPtr)
 		if cw, ok := upstream.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
@@ -301,7 +310,9 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, isIPv6 bool) {
 				},
 			}
 		}
-		_, _ = io.Copy(dst, upstream)
+		bufPtr := tcpRelayBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(dst, upstream, *bufPtr)
+		tcpRelayBufPool.Put(bufPtr)
 		if cw, ok := clientConn.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
