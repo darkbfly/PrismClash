@@ -220,10 +220,6 @@ jobs:
           EOF
           printf '%s\n' "$TEXT" > changelog-fallback.txt
 
-      - name: Install GitHub Copilot CLI
-        continue-on-error: true
-        run: npm install -g @github/copilot
-
       - name: Generate Changelog with GitHub Copilot
         id: copilot-changelog
         continue-on-error: true
@@ -281,14 +277,13 @@ jobs:
         run: |
           jq --arg version "$RELEASE_VERSION" '.version = $version' package.json > tmp.json && mv tmp.json package.json
 
-      - name: Install Dependencies and Generate Metadata
+      - name: Generate Metadata
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         shell: bash
         run: |
-          npm install -g pnpm
-          SKIP_PREPARE=1 pnpm install
-          pnpm updater
+          npm install --no-save yaml
+          node scripts/updater.ts
 
       - name: Download Artifacts
         uses: actions/download-artifact@v7

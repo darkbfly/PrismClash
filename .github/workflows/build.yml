@@ -27,21 +27,21 @@ jobs:
         include:
           - os: windows-latest
             arch: x64
-            format: 7z
-          - os: windows-latest
-            arch: x64
-            format: nsis
 
-    name: Build ${{ matrix.os }}-${{ matrix.arch }}${{ matrix.format && '-' || '' }}${{ matrix.format || '' }}
+    name: Build ${{ matrix.os }}-${{ matrix.arch }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
       - name: Setup Node
         uses: actions/setup-node@v6
         with:
           node-version: 25
+          cache: 'pnpm'
 
       - name: Setup Go
         if: matrix.os == 'windows-latest'
@@ -52,8 +52,16 @@ jobs:
             native/divert/go.sum
             native/service/go.sum
 
-      - name: Setup pnpm
-        run: npm install -g pnpm
+      - name: Cache Electron
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/.cache/electron
+            ~/Library/Caches/electron
+          key: electron-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            electron-${{ runner.os }}-${{ matrix.arch }}-
 
       - name: Determine and Update Version
         env:
@@ -162,7 +170,7 @@ jobs:
             pnpm run build:divert --${{ matrix.arch }}
             pnpm run build:run --${{ matrix.arch }}
             pnpm exec electron-vite build
-            pnpm exec electron-builder --publish never --win ${{ matrix.format }} --${{ matrix.arch }}
+            pnpm exec electron-builder --publish never --win nsis 7z --${{ matrix.arch }}
           elif [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
             if [[ "${{ matrix.arch }}" == "loong64" ]]; then
               export ELECTRON_MIRROR="https://github.com/darkyzhou/electron-loong64/releases/download/"
@@ -176,7 +184,7 @@ jobs:
           fi
 
       - name: Add Portable Flag
-        if: matrix.os == 'windows-latest' && matrix.format == '7z'
+        if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
           New-Item -Path "PORTABLE" -ItemType File
@@ -185,12 +193,14 @@ jobs:
           }
 
       - name: Create Changelog
+        if: inputs.channel == 'rolling'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git log -1 --pretty=format:"%s%n%b" > changelog.md
 
       - name: Generate latest.yml
+        if: inputs.channel == 'rolling'
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
         shell: bash
@@ -199,10 +209,17 @@ jobs:
       - name: Upload Artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.os }}-${{ matrix.arch }}${{ matrix.format && '-' || '' }}${{ matrix.format || '' }}
+          name: ${{ matrix.os }}-${{ matrix.arch }}
           path: |
             dist/prismclash*
             !dist/prismclash.app.plist
             !dist/prismclash*blockmap*
+
+      - name: Upload Rolling Metadata
+        if: inputs.channel == 'rolling'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.os }}-${{ matrix.arch }}-metadata
+          path: |
             latest.yml
             changelog.md
