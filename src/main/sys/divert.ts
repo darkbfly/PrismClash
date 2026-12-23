@@ -385,11 +385,19 @@ export async function syncDivertFromConfig(): Promise<ProcessDivertStatus> {
       emitStatus(status)
       return status
     } catch (error) {
-      lastError = error instanceof Error ? error.message : String(error)
+      if (axios.isAxiosError(error) && error.response?.data) {
+        const detail =
+          typeof error.response.data === 'string'
+            ? error.response.data.trim()
+            : JSON.stringify(error.response.data)
+        lastError = detail || error.message
+      } else {
+        lastError = error instanceof Error ? error.message : String(error)
+      }
       await stopSidecarInternal()
       const status = await getDivertStatus()
       emitStatus(status)
-      throw error
+      throw new Error(lastError)
     }
   })
 }

@@ -100,6 +100,22 @@ function Run-Step {
 $unpackedRoot = (Join-Path $PSScriptRoot 'dist\win-unpacked').ToLower()
 $alwaysNames = @('PrismClash', 'prismclash-divert', 'prismclash-service', 'sparkle-service')
 $sharedNames = @('mihomo', 'mihomo-alpha')
+$restartPrismClashService = $false
+$restartPrismClashApp = $false
+
+if ($KillRunning -and (Get-Process -Name 'PrismClash' -ErrorAction SilentlyContinue)) {
+    $restartPrismClashApp = $true
+}
+
+$svc = Get-Service -Name 'PrismClashService' -ErrorAction SilentlyContinue
+if ($svc -and $svc.Status -eq 'Running') {
+    if ($KillRunning) {
+        $restartPrismClashService = $true
+        Write-Host "==> 正在停止系统服务 PrismClashService（编译完成后会自动重新启动）..." -ForegroundColor Yellow
+        Stop-Service -Name 'PrismClashService' -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 1
+    }
+}
 
 $running = @()
 $running += Get-Process -Name $alwaysNames -ErrorAction SilentlyContinue
@@ -166,6 +182,24 @@ if ($FullPackage) {
     Run-Step "生成未打包目录 (electron-builder --dir)" {
         $dirArgs = $electronBuilderArgs + '--dir'
         Invoke-LocalBin 'electron-builder' $dirArgs
+    }
+}
+
+if ($restartPrismClashService) {
+    Write-Host "`n==> 正在恢复启动系统服务 PrismClashService..." -ForegroundColor Cyan
+    try {
+        Start-Service -Name 'PrismClashService' -ErrorAction Stop
+        Write-Host "    PrismClashService 已启动" -ForegroundColor Green
+    } catch {
+        Write-Host "    自动启动 PrismClashService 失败（请以管理员权限运行或手动启动）：$($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+
+if ($restartPrismClashApp) {
+    $appExe = Join-Path $PSScriptRoot 'dist\win-unpacked\PrismClash.exe'
+    if (Test-Path -LiteralPath $appExe) {
+        Write-Host "`n==> 正在重新启动 PrismClash.exe..." -ForegroundColor Cyan
+        Start-Process -FilePath $appExe -WorkingDirectory (Split-Path -Parent $appExe)
     }
 }
 

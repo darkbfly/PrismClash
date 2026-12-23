@@ -182,6 +182,11 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("start tcp relay: %w", err)
 	}
 
+	baseFilter := fmt.Sprintf("(outbound and !loopback and (tcp or udp)) or (tcp and tcp.SrcPort == %d)", port4)
+	if port6 != 0 {
+		baseFilter = fmt.Sprintf("%s or (tcp and tcp.SrcPort == %d)", baseFilter, port6)
+	}
+
 	outboundFilter := "outbound and !loopback and (tcp or udp)"
 	if len(m.excludedPrt) > 0 {
 		count := 0
@@ -189,16 +194,17 @@ func (m *Manager) Start() error {
 			if pt == 0 {
 				continue
 			}
-			outboundFilter = fmt.Sprintf("%s and !(tcp and tcp.DstPort == %d) and !(udp and udp.DstPort == %d)", outboundFilter, pt, pt)
+			// WinDivert 2.2 filter parser does not allow negating parenthesized groups like !(a and b).
+			outboundFilter = fmt.Sprintf("%s and (!tcp or tcp.DstPort != %d) and (!udp or udp.DstPort != %d)", outboundFilter, pt, pt)
 			count++
-			if count >= 24 {
+			if count >= 16 {
 				break
 			}
 		}
 	}
 	if m.cfg.BypassPrivateNetwork {
 		outboundFilter = fmt.Sprintf(
-			"(%s) and (ipv6 or (!(ip.DstAddr >= 10.0.0.0 and ip.DstAddr <= 10.255.255.255) and !(ip.DstAddr >= 172.16.0.0 and ip.DstAddr <= 172.31.255.255) and !(ip.DstAddr >= 192.168.0.0 and ip.DstAddr <= 192.168.255.255)))",
+			"(%s) and (ipv6 or ((ip.DstAddr < 10.0.0.0 or ip.DstAddr > 10.255.255.255) and (ip.DstAddr < 172.16.0.0 or ip.DstAddr > 172.31.255.255) and (ip.DstAddr < 192.168.0.0 or ip.DstAddr > 192.168.255.255)))",
 			outboundFilter,
 		)
 	}
@@ -210,9 +216,13 @@ func (m *Manager) Start() error {
 
 	h, err := dll.Open(filter, winDivertLayerNetwork, 0, 0)
 	if err != nil {
-		m.tcpRelay.Stop()
-		m.lastError = err.Error()
-		return err
+		log.Printf("[divert] open optimized filter failed (%v), retrying base filter", err)
+		h, err = dll.Open(baseFilter, winDivertLayerNetwork, 0, 0)
+		if err != nil {
+			m.tcpRelay.Stop()
+			m.lastError = err.Error()
+			return err
+		}
 	}
 
 	if err := dll.SetParam(h, winDivertParamQueueLength, defaultDivertQueueLength); err != nil {
