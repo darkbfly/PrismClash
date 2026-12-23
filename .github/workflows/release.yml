@@ -282,7 +282,9 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         shell: bash
         run: |
-          npm install --no-save yaml
+          mkdir -p /tmp/updater-deps
+          npm install --prefix /tmp/updater-deps --no-save --no-package-lock yaml
+          ln -s /tmp/updater-deps/node_modules node_modules
           node scripts/updater.ts
 
       - name: Download Artifacts
