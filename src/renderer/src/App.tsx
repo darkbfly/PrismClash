@@ -422,8 +422,9 @@ const App: React.FC = () => {
               <div
                 className={`flex justify-between p-2 ${!useWindowFrame && platform === 'darwin' ? 'ml-16.5' : ''}`}
               >
-                <div className="flex ml-1">
-                  <h3 className="text-lg font-bold leading-8">PrismClash</h3>
+                <div className="flex items-center gap-1.5 ml-1 min-w-0">
+                  <MihomoIcon className="h-8 leading-8 text-lg shrink-0" />
+                  <h3 className="text-lg font-bold leading-8 truncate">PrismClash</h3>
                 </div>
                 {latest && latest.version && (
                   <Suspense fallback={null}>
