@@ -314,5 +314,6 @@ jobs:
           body_path: changelog.md
           files: |
             latest.yml
-            bin/dist/*
+            bin/prismclash*
+          fail_on_unmatched_files: true
           make_latest: true

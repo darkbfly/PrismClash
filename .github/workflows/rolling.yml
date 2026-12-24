@@ -79,5 +79,6 @@ jobs:
           body_path: bin/changelog.md
           files: |
             bin/latest.yml
-            bin/dist/*
+            bin/prismclash*
+          fail_on_unmatched_files: true
           prerelease: true
