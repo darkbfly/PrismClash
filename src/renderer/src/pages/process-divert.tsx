@@ -506,7 +506,7 @@ const ProcessDivert: React.FC = () => {
           </Card>
         )}
 
-        <SettingCard header="WinDivert 透明进程分流（支持 IPv4 / IPv6）">
+        <SettingCard className="px-0! my-0!" header="WinDivert 透明进程分流（支持 IPv4 / IPv6）">
           <SettingItem
             compatKey="legacy"
             title="启用 WinDivert 进程分流"
