@@ -674,13 +674,15 @@ const ProcessDivert: React.FC = () => {
                     rule.enabled ? '' : 'opacity-60'
                   }`}
                 >
-                  <div className={`pointer-events-none absolute inset-y-0 left-0 w-1 ${accentBarClass}`} />
+                  <div
+                    className={`pointer-events-none absolute left-2 top-3 bottom-3 w-[3px] rounded-full ${accentBarClass}`}
+                  />
                   {showMetricsBar && showSpeedChart && (
                     <div className="pointer-events-none absolute inset-0 opacity-20">
                       <TrafficChart data={chartData} isActive={false} color="#3b82f6" />
                     </div>
                   )}
-                  <Card.Content className="relative z-10 py-3 pl-4 pr-3 space-y-2.5">
+                  <Card.Content className="relative z-10 py-3 pl-5 pr-3 space-y-2.5">
                     {/* 顶栏：优先级序号 + 标题 + 动作标签 + 元信息 + 操作按钮 + 启用开关 */}
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1 flex items-center gap-2 flex-wrap">
