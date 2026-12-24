@@ -1,4 +1,15 @@
-import { Button, Card, Chip, Input, Label, ListBox, Modal, Select, Switch } from '@heroui/react'
+import {
+  Button,
+  Card,
+  Chip,
+  Input,
+  Label,
+  ListBox,
+  Modal,
+  Popover,
+  Select,
+  Switch
+} from '@heroui/react'
 import React, { useEffect, useState } from 'react'
 import { FaPlus } from 'react-icons/fa6'
 import {
@@ -8,6 +19,7 @@ import {
   LuFolderOpen,
   LuGitFork,
   LuPencil,
+  LuSlidersHorizontal,
   LuTrash2
 } from 'react-icons/lu'
 import useSWR from 'swr'
@@ -225,10 +237,11 @@ const ProcessDivert: React.FC = () => {
   }, [mutateStatus, mutateAppConfig])
 
   useEffect(() => {
-    const ruleStats = status?.ruleStats
+    if (!status?.running) return
+    const ruleStats = status.ruleStats
     if (!ruleStats) return
     const chartRuleIds = new Set(
-      divertConfig.rules.filter((r) => r.showSpeedChart).map((r) => r.id)
+      divertConfig.rules.filter((r) => r.enabled && r.showSpeedChart).map((r) => r.id)
     )
     if (chartRuleIds.size === 0) return
     const now = Date.now()
@@ -585,6 +598,8 @@ const ProcessDivert: React.FC = () => {
           ) : (
             divertConfig.rules.map((rule, index) => {
               const isProxy = rule.action === 'proxy'
+              const isRunning = Boolean(status?.running)
+              const showMetricsBar = isProxy && rule.enabled && isRunning
               const stat = status?.ruleStats?.[rule.id]
               const up = stat?.uploadSpeed ?? 0
               const down = stat?.downloadSpeed ?? 0
@@ -606,33 +621,75 @@ const ProcessDivert: React.FC = () => {
               const speedActive = up > 0 || down > 0
               const totalActive = totalUp > 0 || totalDown > 0
               const connActive = tcpCount > 0 || udpCount > 0
-              const pidActive = activePids > 0
+              const pidActive = activePids > 0 || (matchedPidCount ?? 0) > 0
               const chartData = speedHistoryMap[rule.id] ?? EMPTY_SPEED_HISTORY
+              const patternList = splitPatternList(rule.pattern)
+              const previewPatterns = patternList.slice(0, 3)
+
+              const accentBarClass = !rule.enabled
+                ? 'bg-default-300'
+                : rule.action === 'reject'
+                  ? 'bg-danger'
+                  : rule.action === 'direct'
+                    ? 'bg-success'
+                    : 'bg-accent'
+
+              const metaItems: Array<{ label: string; title?: string }> = [
+                { label: rule.matchType === 'path' ? '路径' : '进程名' }
+              ]
+              if (rule.includeChildren) {
+                metaItems.push({ label: '含子进程' })
+              }
+              metaItems.push({ label: (rule.protocol || 'all').toUpperCase() })
+              if (rule.targetHosts?.trim()) {
+                metaItems.push({ label: '目标 IP 过滤', title: rule.targetHosts.trim() })
+              }
+              if (rule.targetPorts?.trim()) {
+                metaItems.push({ label: '目标端口过滤', title: rule.targetPorts.trim() })
+              }
+
+              const displayToggles: Array<{
+                key:
+                  | 'showSpeedChart'
+                  | 'showTotalTraffic'
+                  | 'showConnCount'
+                  | 'showActivePids'
+                  | 'showRecentTargets'
+                  | 'showResourceUsage'
+                label: string
+                checked: boolean
+              }> = [
+                { key: 'showSpeedChart', label: '背景速度图', checked: showSpeedChart },
+                { key: 'showTotalTraffic', label: '累计总流量', checked: showTotalTraffic },
+                { key: 'showConnCount', label: 'TCP / UDP 连接数', checked: showConnCount },
+                { key: 'showActivePids', label: '命中进程数', checked: showActivePids },
+                { key: 'showRecentTargets', label: '最近连接目标', checked: showRecentTargets },
+                { key: 'showResourceUsage', label: 'CPU / 内存占用', checked: showResourceUsage }
+              ]
 
               return (
-                <Card key={rule.id} className="relative overflow-hidden border border-divider">
-                  {isProxy && showSpeedChart && (
-                    <div className="pointer-events-none absolute inset-0 opacity-25">
+                <Card
+                  key={rule.id}
+                  className={`relative overflow-hidden border border-divider transition-opacity ${
+                    rule.enabled ? '' : 'opacity-60'
+                  }`}
+                >
+                  <div className={`pointer-events-none absolute inset-y-0 left-0 w-1 ${accentBarClass}`} />
+                  {showMetricsBar && showSpeedChart && (
+                    <div className="pointer-events-none absolute inset-0 opacity-20">
                       <TrafficChart data={chartData} isActive={false} color="#3b82f6" />
                     </div>
                   )}
-                  <Card.Content className="relative z-10 p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0 flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-base truncate">
+                  <Card.Content className="relative z-10 py-3 pl-4 pr-3 space-y-2.5">
+                    {/* 顶栏：优先级序号 + 标题 + 动作标签 + 元信息 + 操作按钮 + 启用开关 */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1 flex items-center gap-2 flex-wrap">
+                        <span className="inline-flex h-5 min-w-6 shrink-0 items-center justify-center rounded bg-default-100 px-1.5 font-mono text-xs font-semibold text-default-500 tabular-nums">
+                          #{index + 1}
+                        </span>
+                        <span className="font-semibold text-base truncate text-foreground">
                           {rule.name || rule.pattern}
                         </span>
-                        <Chip size="sm" variant="soft">
-                          <Chip.Label>{rule.matchType === 'path' ? '路径' : '进程名'}</Chip.Label>
-                        </Chip>
-                        {rule.includeChildren && (
-                          <Chip size="sm" variant="tertiary">
-                            <Chip.Label>含子进程</Chip.Label>
-                          </Chip>
-                        )}
-                        <Chip size="sm" variant="tertiary">
-                          <Chip.Label>{(rule.protocol || 'all').toUpperCase()}</Chip.Label>
-                        </Chip>
                         <Chip
                           size="sm"
                           color={
@@ -650,105 +707,64 @@ const ProcessDivert: React.FC = () => {
                               : actionLabelMap[rule.action]}
                           </Chip.Label>
                         </Chip>
-                        {isProxy && (
-                          <>
-                            <span
-                              className={`inline-flex items-center gap-2 rounded-md px-2 py-0.5 text-sm tabular-nums ${
-                                speedActive ? 'bg-default-100 text-foreground' : 'text-default-400'
-                              }`}
-                            >
-                              <span>↑ {calcTraffic(up)}/s</span>
-                              <span>↓ {calcTraffic(down)}/s</span>
-                            </span>
-                            {showTotalTraffic && (
-                              <span
-                                className={`inline-flex items-center gap-2 rounded-md px-2 py-0.5 text-sm tabular-nums ${
-                                  totalActive ? 'bg-default-100 text-foreground' : 'text-default-400'
-                                }`}
-                              >
-                                <span>总 ↑ {calcTraffic(totalUp)}</span>
-                                <span>↓ {calcTraffic(totalDown)}</span>
-                              </span>
-                            )}
-                            {showConnCount && (
-                              <span
-                                className={`inline-flex items-center gap-2 rounded-md px-2 py-0.5 text-sm tabular-nums ${
-                                  connActive ? 'bg-default-100 text-foreground' : 'text-default-400'
-                                }`}
-                              >
-                                <span>TCP {tcpCount}</span>
-                                <span>UDP {udpCount}</span>
-                              </span>
-                            )}
-                            {showActivePids && (
-                              <span
-                                className={`inline-flex items-center rounded-md px-2 py-0.5 text-sm tabular-nums ${
-                                  pidActive || (matchedPidCount ?? 0) > 0
-                                    ? 'bg-default-100 text-foreground'
-                                    : 'text-default-400'
-                                }`}
-                              >
-                                {typeof matchedPidCount === 'number'
-                                  ? `进程 ${activePids}/${matchedPidCount}`
-                                  : `进程 ${activePids}`}
-                              </span>
-                            )}
-                            {showResourceUsage &&
-                              (typeof ruleCpuPct === 'number' ||
-                                typeof ruleMemBytes === 'number') && (
-                                <span className="inline-flex items-center gap-2 rounded-md bg-default-100 px-2 py-0.5 text-sm tabular-nums text-foreground">
-                                  {typeof ruleCpuPct === 'number' && (
-                                    <span>CPU {ruleCpuPct.toFixed(1)}%</span>
-                                  )}
-                                  {typeof ruleMemBytes === 'number' && (
-                                    <span>内存 {calcTraffic(ruleMemBytes)}</span>
-                                  )}
-                                </span>
-                              )}
-                          </>
-                        )}
+                        <span className="inline-flex items-center flex-wrap gap-x-1.5 text-xs text-default-400">
+                          {metaItems.map((item, idx) => (
+                            <React.Fragment key={item.label}>
+                              {idx > 0 && <span aria-hidden="true">·</span>}
+                              <span title={item.title}>{item.label}</span>
+                            </React.Fragment>
+                          ))}
+                        </span>
                       </div>
-                      <Switch
-                        size="sm"
-                        aria-label={`启用规则 ${rule.name || rule.pattern}`}
-                        isSelected={rule.enabled}
-                        isDisabled={saving}
-                        onChange={(v) => void handleToggleRule(rule.id, v)}
-                      >
-                        <Switch.Content>
-                          <Switch.Control>
-                            <Switch.Thumb />
-                          </Switch.Control>
-                        </Switch.Content>
-                      </Switch>
-                    </div>
 
-                    <div className="flex items-center justify-between gap-2 text-sm text-default-500">
-                      <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
-                        {(() => {
-                          const list = splitPatternList(rule.pattern)
-                          const preview = list.slice(0, 3)
-                          return (
-                            <>
-                              {preview.map((item) => (
-                                <span
-                                  key={item}
-                                  title={item}
-                                  className="max-w-full truncate rounded bg-default-100 px-1.5 py-0.5 font-mono text-sm"
-                                >
-                                  {item}
-                                </span>
-                              ))}
-                              {list.length > 3 && (
-                                <span className="shrink-0 text-sm text-default-400">
-                                  等 {list.length} 项
-                                </span>
-                              )}
-                            </>
-                          )
-                        })()}
-                      </div>
                       <div className="flex items-center gap-1 shrink-0">
+                        {isProxy && (
+                          <Popover>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              isIconOnly
+                              aria-label="卡片监控显示设置"
+                              isDisabled={saving}
+                            >
+                              <LuSlidersHorizontal />
+                            </Button>
+                            <Popover.Content placement="bottom end" className="w-56">
+                              <Popover.Dialog className="p-3 space-y-2.5">
+                                <Popover.Heading className="text-xs font-semibold text-default-500">
+                                  卡片监控显示项
+                                </Popover.Heading>
+                                <div className="space-y-2">
+                                  {displayToggles.map((item) => (
+                                    <label
+                                      key={item.key}
+                                      className="flex items-center justify-between gap-3 text-sm text-foreground cursor-pointer select-none"
+                                    >
+                                      <span>{item.label}</span>
+                                      <Switch
+                                        size="sm"
+                                        aria-label={`显示${item.label}`}
+                                        isSelected={item.checked}
+                                        isDisabled={saving}
+                                        onChange={(v) =>
+                                          void handleToggleRuleDisplay(rule.id, {
+                                            [item.key]: v
+                                          })
+                                        }
+                                      >
+                                        <Switch.Content>
+                                          <Switch.Control>
+                                            <Switch.Thumb />
+                                          </Switch.Control>
+                                        </Switch.Content>
+                                      </Switch>
+                                    </label>
+                                  ))}
+                                </div>
+                              </Popover.Dialog>
+                            </Popover.Content>
+                          </Popover>
+                        )}
                         <Button
                           size="sm"
                           variant="ghost"
@@ -792,138 +808,124 @@ const ProcessDivert: React.FC = () => {
                         >
                           <LuTrash2 />
                         </Button>
+                        <div className="mx-1 h-4 w-px bg-divider" />
+                        <Switch
+                          size="sm"
+                          aria-label={`启用规则 ${rule.name || rule.pattern}`}
+                          isSelected={rule.enabled}
+                          isDisabled={saving}
+                          onChange={(v) => void handleToggleRule(rule.id, v)}
+                        >
+                          <Switch.Content>
+                            <Switch.Control>
+                              <Switch.Thumb />
+                            </Switch.Control>
+                          </Switch.Content>
+                        </Switch>
                       </div>
                     </div>
 
-                    {isProxy && showRecentTargets && (
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-default-500">
-                        <span className="shrink-0 text-default-400">最近目标：</span>
-                        {recentTargets.length === 0 ? (
-                          <span className="text-default-400">暂无</span>
-                        ) : (
-                          recentTargets.map((target) => (
-                            <span
-                              key={target}
-                              title={target}
-                              className="max-w-[260px] truncate rounded bg-default-100 px-1.5 py-0.5 font-mono text-xs text-foreground"
-                            >
-                              {target}
-                            </span>
-                          ))
+                    {/* 中栏：匹配进程预览（文件名优先截断） */}
+                    {patternList.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        {previewPatterns.map((item) => (
+                          <div
+                            key={item}
+                            className="inline-flex max-w-[300px] items-center rounded-md border border-divider/60 bg-default-100/70 px-2 py-0.5 text-xs"
+                          >
+                            <MiddleEllipsisPath value={item} />
+                          </div>
+                        ))}
+                        {patternList.length > 3 && (
+                          <span
+                            title={patternList.slice(3).join('\n')}
+                            className="inline-flex items-center rounded-md bg-default-100/60 px-1.5 py-0.5 text-xs text-default-500"
+                          >
+                            +{patternList.length - 3} 项
+                          </span>
                         )}
                       </div>
                     )}
 
-                    {isProxy && (
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-divider/60 pt-2 text-xs text-default-500">
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                          <Switch
-                            size="sm"
-                            aria-label="显示速度图"
-                            isSelected={showSpeedChart}
-                            isDisabled={saving}
-                            onChange={(v) =>
-                              void handleToggleRuleDisplay(rule.id, { showSpeedChart: v })
-                            }
-                          >
-                            <Switch.Content>
-                              <Switch.Control>
-                                <Switch.Thumb />
-                              </Switch.Control>
-                            </Switch.Content>
-                          </Switch>
-                          <span>速度图</span>
-                        </label>
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                          <Switch
-                            size="sm"
-                            aria-label="显示总流量"
-                            isSelected={showTotalTraffic}
-                            isDisabled={saving}
-                            onChange={(v) =>
-                              void handleToggleRuleDisplay(rule.id, { showTotalTraffic: v })
-                            }
-                          >
-                            <Switch.Content>
-                              <Switch.Control>
-                                <Switch.Thumb />
-                              </Switch.Control>
-                            </Switch.Content>
-                          </Switch>
-                          <span>总流量</span>
-                        </label>
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                          <Switch
-                            size="sm"
-                            aria-label="显示 TCP/UDP 数量"
-                            isSelected={showConnCount}
-                            isDisabled={saving}
-                            onChange={(v) =>
-                              void handleToggleRuleDisplay(rule.id, { showConnCount: v })
-                            }
-                          >
-                            <Switch.Content>
-                              <Switch.Control>
-                                <Switch.Thumb />
-                              </Switch.Control>
-                            </Switch.Content>
-                          </Switch>
-                          <span>TCP/UDP</span>
-                        </label>
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                          <Switch
-                            size="sm"
-                            aria-label="显示命中进程数"
-                            isSelected={showActivePids}
-                            isDisabled={saving}
-                            onChange={(v) =>
-                              void handleToggleRuleDisplay(rule.id, { showActivePids: v })
-                            }
-                          >
-                            <Switch.Content>
-                              <Switch.Control>
-                                <Switch.Thumb />
-                              </Switch.Control>
-                            </Switch.Content>
-                          </Switch>
-                          <span>进程数</span>
-                        </label>
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                          <Switch
-                            size="sm"
-                            aria-label="显示最近连接目标"
-                            isSelected={showRecentTargets}
-                            isDisabled={saving}
-                            onChange={(v) =>
-                              void handleToggleRuleDisplay(rule.id, { showRecentTargets: v })
-                            }
-                          >
-                            <Switch.Content>
-                              <Switch.Control>
-                                <Switch.Thumb />
-                              </Switch.Control>
-                            </Switch.Content>
-                          </Switch>
-                          <span>最近目标</span>
-                        </label>
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                          <Switch
-                            size="sm"
-                            aria-label="显示 CPU 与内存占用"
-                            isSelected={showResourceUsage}
-                            isDisabled={saving}
-                            onChange={(v) =>
-                              void handleToggleRuleDisplay(rule.id, { showResourceUsage: v })
-                            }
-                          >
-                            <Switch.Content>
-                              <Switch.Control>
-                                <Switch.Thumb />
-                              </Switch.Control>
-                            </Switch.Content>
-                          </Switch>
-                          <span>CPU/内存</span>
-                        </label>
+                    {/* 底栏：独立浅底实时监控指标条（仅运行中且启用的代理规则显示） */}
+                    {showMetricsBar && (
+                      <div className="rounded-lg border border-divider/60 bg-default-50/80 px-3 py-2 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs tabular-nums">
+                          <div className="inline-flex items-center gap-1.5">
+                            <span className="text-default-400">速率</span>
+                            <span
+                              className={
+                                speedActive ? 'font-medium text-foreground' : 'text-default-400'
+                              }
+                            >
+                              ↑ {calcTraffic(up)}/s · ↓ {calcTraffic(down)}/s
+                            </span>
+                          </div>
+                          {showTotalTraffic && (
+                            <div className="inline-flex items-center gap-1.5">
+                              <span className="text-default-400">总流量</span>
+                              <span className={totalActive ? 'text-foreground' : 'text-default-400'}>
+                                ↑ {calcTraffic(totalUp)} · ↓ {calcTraffic(totalDown)}
+                              </span>
+                            </div>
+                          )}
+                          {showConnCount && (
+                            <div className="inline-flex items-center gap-1.5">
+                              <span className="text-default-400">连接</span>
+                              <span className={connActive ? 'text-foreground' : 'text-default-400'}>
+                                TCP {tcpCount} · UDP {udpCount}
+                              </span>
+                            </div>
+                          )}
+                          {showActivePids && (
+                            <div className="inline-flex items-center gap-1.5">
+                              <span className="text-default-400">进程</span>
+                              <span className={pidActive ? 'text-foreground' : 'text-default-400'}>
+                                {typeof matchedPidCount === 'number'
+                                  ? `${activePids}/${matchedPidCount}`
+                                  : activePids}
+                              </span>
+                            </div>
+                          )}
+                          {showResourceUsage &&
+                            (typeof ruleCpuPct === 'number' ||
+                              typeof ruleMemBytes === 'number') && (
+                              <div className="inline-flex items-center gap-1.5">
+                                <span className="text-default-400">占用</span>
+                                <span className="text-foreground">
+                                  {typeof ruleCpuPct === 'number'
+                                    ? `CPU ${ruleCpuPct.toFixed(1)}%`
+                                    : ''}
+                                  {typeof ruleCpuPct === 'number' &&
+                                  typeof ruleMemBytes === 'number'
+                                    ? ' · '
+                                    : ''}
+                                  {typeof ruleMemBytes === 'number'
+                                    ? `内存 ${calcTraffic(ruleMemBytes)}`
+                                    : ''}
+                                </span>
+                              </div>
+                            )}
+                        </div>
+
+                        {showRecentTargets && (
+                          <div className="flex flex-wrap items-center gap-1.5 border-t border-divider/50 pt-1.5 text-xs text-default-500">
+                            <span className="shrink-0 text-default-400">最近目标</span>
+                            {recentTargets.length === 0 ? (
+                              <span className="text-default-400">暂无</span>
+                            ) : (
+                              recentTargets.map((target) => (
+                                <span
+                                  key={target}
+                                  title={target}
+                                  className="max-w-[260px] truncate rounded bg-default-100 px-1.5 py-0.5 font-mono text-xs text-foreground"
+                                >
+                                  {target}
+                                </span>
+                              ))
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                   </Card.Content>
