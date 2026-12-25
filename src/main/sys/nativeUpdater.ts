@@ -39,10 +39,12 @@ const COMPONENT_LABELS: Record<NativeComponentId, string> = {
 interface NativeManifestComponent {
   version: string
   commit?: string
+  commitTime?: string
+  buildTime?: string
   exeSha256: string
   zipSha256?: string
   size?: number
-  assetName: string
+  assetName?: string
   publishedAt?: string
 }
 
@@ -109,8 +111,7 @@ async function computeFileSha256(filePath: string): Promise<string | undefined> 
   return await computeSha256FromBuffer(buf)
 }
 
-async function readLocalManifest(): Promise<NativeManifest> {
-  const file = localManifestPath()
+async function readManifestFile(file: string): Promise<NativeManifest> {
   if (!existsSync(file)) {
     return { components: {} }
   }
@@ -124,6 +125,14 @@ async function readLocalManifest(): Promise<NativeManifest> {
   } catch {
     return { components: {} }
   }
+}
+
+async function readLocalManifest(): Promise<NativeManifest> {
+  return await readManifestFile(localManifestPath())
+}
+
+async function readBundledManifest(): Promise<NativeManifest> {
+  return await readManifestFile(path.join(resourcesFilesDir(), 'bundled-native-manifest.json'))
 }
 
 async function writeLocalManifest(manifest: NativeManifest): Promise<void> {
@@ -153,25 +162,55 @@ function exeFileName(component: NativeComponentId): string {
   return `prismclash-${component}${isWin ? '.exe' : ''}`
 }
 
+function isRemoteNewer(
+  currentSha256: string | undefined,
+  currentMeta: NativeManifestComponent | undefined,
+  remoteMeta: NativeManifestComponent | undefined
+): boolean {
+  if (!remoteMeta?.exeSha256) return false
+  if (currentSha256 && currentSha256.toLowerCase() === remoteMeta.exeSha256.toLowerCase()) {
+    return false
+  }
+  if (currentMeta?.commit && remoteMeta.commit && currentMeta.commit === remoteMeta.commit) {
+    return false
+  }
+  const currentCommitMs = currentMeta?.commitTime ? Date.parse(currentMeta.commitTime) : NaN
+  const remoteCommitMs = remoteMeta.commitTime ? Date.parse(remoteMeta.commitTime) : NaN
+  if (Number.isFinite(currentCommitMs) && Number.isFinite(remoteCommitMs)) {
+    return remoteCommitMs > currentCommitMs
+  }
+  const currentTimeRaw = currentMeta?.publishedAt || currentMeta?.buildTime
+  const currentMs = currentTimeRaw ? Date.parse(currentTimeRaw) : NaN
+  const remoteMs = remoteMeta.publishedAt ? Date.parse(remoteMeta.publishedAt) : NaN
+  if (Number.isFinite(currentMs) && Number.isFinite(remoteMs)) {
+    return remoteMs > currentMs
+  }
+  return Boolean(currentSha256)
+}
+
 async function buildComponentState(
   component: NativeComponentId,
   localManifest: NativeManifest,
-  remoteManifest?: NativeManifest
+  remoteManifest?: NativeManifest,
+  bundledManifest?: NativeManifest
 ): Promise<NativeComponentUpdateInfo> {
   const info = getNativeBinaryInfo(component)
   const currentSha256 = await computeFileSha256(info.path)
-  const localMeta = localManifest.components[component]
+  const currentMeta =
+    info.source === 'updated'
+      ? localManifest.components[component]
+      : bundledManifest?.components[component]
   const remoteMeta = remoteManifest?.components[component]
 
   const currentVersion =
-    info.source === 'updated' ? (localMeta?.version ?? '已热更新') : '内置版本'
+    info.source === 'updated'
+      ? (currentMeta?.version ?? '已热更新')
+      : currentMeta?.version && currentMeta.version !== 'bundled'
+        ? currentMeta.version
+        : '内置版本'
 
-  const hasUpdate = Boolean(
-    process.platform === 'win32' &&
-      remoteMeta?.exeSha256 &&
-      currentSha256 &&
-      currentSha256.toLowerCase() !== remoteMeta.exeSha256.toLowerCase()
-  )
+  const hasUpdate =
+    process.platform === 'win32' && isRemoteNewer(currentSha256, currentMeta, remoteMeta)
 
   return {
     component,
@@ -190,9 +229,14 @@ async function buildComponentState(
 }
 
 export async function getLocalNativeStates(): Promise<NativeUpdateSummary> {
-  const localManifest = await readLocalManifest()
+  const [localManifest, bundledManifest] = await Promise.all([
+    readLocalManifest(),
+    readBundledManifest()
+  ])
   const items = await Promise.all(
-    NATIVE_COMPONENTS.map((comp) => buildComponentState(comp, localManifest))
+    NATIVE_COMPONENTS.map((comp) =>
+      buildComponentState(comp, localManifest, undefined, bundledManifest)
+    )
   )
   return {
     checkedAt: undefined,
@@ -201,12 +245,15 @@ export async function getLocalNativeStates(): Promise<NativeUpdateSummary> {
 }
 
 export async function checkNativeUpdates(): Promise<NativeUpdateSummary> {
-  const [localManifest, remoteManifest] = await Promise.all([
+  const [localManifest, remoteManifest, bundledManifest] = await Promise.all([
     readLocalManifest(),
-    fetchRemoteManifest()
+    fetchRemoteManifest(),
+    readBundledManifest()
   ])
   const items = await Promise.all(
-    NATIVE_COMPONENTS.map((comp) => buildComponentState(comp, localManifest, remoteManifest))
+    NATIVE_COMPONENTS.map((comp) =>
+      buildComponentState(comp, localManifest, remoteManifest, bundledManifest)
+    )
   )
   return {
     checkedAt: new Date().toISOString(),
@@ -306,7 +353,8 @@ async function upgradeSingleWithManifest(
   const currentSha256 = await computeFileSha256(currentInfo.path)
   if (currentSha256 && currentSha256.toLowerCase() === remoteMeta.exeSha256.toLowerCase()) {
     const localManifest = await readLocalManifest()
-    return await buildComponentState(component, localManifest, remoteManifest)
+    const bundledManifest = await readBundledManifest()
+    return await buildComponentState(component, localManifest, remoteManifest, bundledManifest)
   }
 
   const downloadUrl = `${NATIVE_RELEASE_BASE_URL}/${remoteMeta.assetName}`
@@ -374,7 +422,8 @@ async function upgradeSingleWithManifest(
       `[NativeUpdater]: upgraded ${component} to ${remoteMeta.version} (${actualExeSha256})\n`
     )
 
-    return await buildComponentState(component, localManifest, remoteManifest)
+    const bundledManifest = await readBundledManifest()
+    return await buildComponentState(component, localManifest, remoteManifest, bundledManifest)
   } finally {
     await rm(tempDir, { recursive: true, force: true }).catch(() => {})
   }
@@ -392,10 +441,15 @@ export async function upgradeNativeComponent(
 
 export async function upgradeAllNativeComponents(): Promise<NativeUpdateSummary> {
   return await serializeNativeOp(async () => {
-    const remoteManifest = await fetchRemoteManifest()
-    const localManifest = await readLocalManifest()
+    const [remoteManifest, localManifest, bundledManifest] = await Promise.all([
+      fetchRemoteManifest(),
+      readLocalManifest(),
+      readBundledManifest()
+    ])
     const states = await Promise.all(
-      NATIVE_COMPONENTS.map((comp) => buildComponentState(comp, localManifest, remoteManifest))
+      NATIVE_COMPONENTS.map((comp) =>
+        buildComponentState(comp, localManifest, remoteManifest, bundledManifest)
+      )
     )
 
     for (const state of states) {
@@ -406,7 +460,9 @@ export async function upgradeAllNativeComponents(): Promise<NativeUpdateSummary>
 
     const nextLocalManifest = await readLocalManifest()
     const nextItems = await Promise.all(
-      NATIVE_COMPONENTS.map((comp) => buildComponentState(comp, nextLocalManifest, remoteManifest))
+      NATIVE_COMPONENTS.map((comp) =>
+        buildComponentState(comp, nextLocalManifest, remoteManifest, bundledManifest)
+      )
     )
     return {
       checkedAt: new Date().toISOString(),
@@ -446,6 +502,7 @@ export async function resetNativeComponent(
     delete localManifest.components[component]
     await writeLocalManifest(localManifest)
 
-    return await buildComponentState(component, localManifest)
+    const bundledManifest = await readBundledManifest()
+    return await buildComponentState(component, localManifest, undefined, bundledManifest)
   })
 }

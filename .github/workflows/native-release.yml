@@ -131,10 +131,17 @@ jobs:
             zip_sha256=$(sha256sum "dist-native/${zip_name}" | awk '{print $1}')
             zip_size=$(stat -c%s "dist-native/${zip_name}")
 
+            local comp_commit comp_commit_time comp_date comp_version
+            comp_commit=$(git log -1 --format=%h -- "native/${comp}" || echo "$SHORT_SHA")
+            comp_commit_time=$(git log -1 --format=%cI -- "native/${comp}" || echo "$PUBLISHED_AT")
+            comp_date=$(echo "$comp_commit_time" | cut -c1-10 | tr '-' '.')
+            comp_version=${INPUT_VERSION:-"${comp_date}-${comp_commit}"}
+
             jq \
               --arg comp "$comp" \
-              --arg version "$VERSION" \
-              --arg commit "$SHORT_SHA" \
+              --arg version "$comp_version" \
+              --arg commit "$comp_commit" \
+              --arg commitTime "$comp_commit_time" \
               --arg exeSha256 "$exe_sha256" \
               --arg zipSha256 "$zip_sha256" \
               --arg assetName "$zip_name" \
@@ -143,6 +150,7 @@ jobs:
               '.updatedAt = $publishedAt | .components[$comp] = {
                 version: $version,
                 commit: $commit,
+                commitTime: $commitTime,
                 exeSha256: $exeSha256,
                 zipSha256: $zipSha256,
                 size: $size,

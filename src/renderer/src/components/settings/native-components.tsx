@@ -99,7 +99,7 @@ const NativeComponentsConfig: React.FC = () => {
         compatKey="legacy"
         title="Native 组件独立升级"
         actions={
-          <span className="text-xs text-default-400">
+          <span className="ml-2.5 text-xs text-default-400">
             无需升级整包，单独更新 divert / service / run
           </span>
         }
@@ -134,9 +134,13 @@ const NativeComponentsConfig: React.FC = () => {
           title={item.label}
           divider={idx < summary.items.length - 1}
           actions={
-            <div className="flex items-center gap-2 ml-2">
+            <div className="flex items-center gap-2 ml-2.5">
               <Chip size="sm" variant="soft" color={item.currentSource === 'updated' ? 'accent' : 'default'}>
-                {item.currentSource === 'updated' ? `热更新 · ${item.currentVersion}` : '内置版本'}
+                {item.currentSource === 'updated'
+                  ? `热更新 · ${item.currentVersion}`
+                  : item.currentVersion && item.currentVersion !== '内置版本'
+                    ? `内置 · ${item.currentVersion}`
+                    : '内置版本'}
               </Chip>
               {item.hasUpdate && item.latestVersion && (
                 <Chip size="sm" variant="soft" color="warning">
