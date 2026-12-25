@@ -19,6 +19,7 @@ import {
   LuFolderOpen,
   LuGitFork,
   LuPencil,
+  LuShieldAlert,
   LuSlidersHorizontal,
   LuTrash2
 } from 'react-icons/lu'
@@ -130,6 +131,43 @@ const actionLabelMap: Record<ProcessDivertAction, string> = {
   reject: '阻断 (REJECT)'
 }
 
+interface DivertErrorHint {
+  title: string
+  summary: string
+  checklist: string[]
+}
+
+function getDivertErrorHint(error?: string | null): DivertErrorHint | null {
+  if (!error) return null
+  const lower = error.toLowerCase()
+  const isDriverBlocked =
+    lower.includes('insufficient system resources') ||
+    lower.includes('系统资源不足') ||
+    lower.includes('0x5aa') ||
+    lower.includes('1450') ||
+    lower.includes('blocked from loading') ||
+    lower.includes('1275') ||
+    lower.includes('invalid image hash') ||
+    lower.includes('digital signature') ||
+    lower.includes('无法验证此文件的数字签名') ||
+    lower.includes('marked for deletion') ||
+    lower.includes('1072')
+
+  if (!isDriverBlocked) return null
+
+  return {
+    title: 'WinDivert 驱动加载失败（可能被系统或安全软件拦截）',
+    summary:
+      '系统拒绝加载或启动 WinDivert64.sys 内核驱动，通常并非内存不足，而是被安全软件、反作弊或系统驱动策略拦截。',
+    checklist: [
+      '检查杀毒/安全软件（火绒、360、Windows Defender、卡巴斯基等）的拦截日志，将 PrismClash 安装目录及 WinDivert64.sys 加入信任区/白名单。',
+      '检查是否运行了内核级游戏反作弊（如 Riot Vanguard、腾讯 ACE、BattlEye、EasyAntiCheat）或其他使用 WinDivert 的工具，关闭后重试。',
+      '检查「Windows 安全中心 → 设备安全性 → 内核隔离（内存完整性）」是否拦截了驱动加载。',
+      '如刚出现异常退出导致旧驱动服务挂起，完全退出 PrismClash 并重启电脑后再开启。'
+    ]
+  }
+}
+
 const ProcessDivert: React.FC = () => {
   const { appConfig, mutateAppConfig } = useAppConfig()
   const { controledMihomoConfig } = useControledMihomoConfig()
@@ -157,6 +195,10 @@ const ProcessDivert: React.FC = () => {
   const [isCreating, setIsCreating] = useState(false)
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<ProcessDivertRule | null>(null)
+  const [driverErrorModal, setDriverErrorModal] = useState<{
+    hint: DivertErrorHint
+    rawError: string
+  } | null>(null)
   const [speedHistoryMap, setSpeedHistoryMap] = useState<
     Record<string, Array<{ traffic: number; index: number }>>
   >({})
@@ -295,8 +337,20 @@ const ProcessDivert: React.FC = () => {
       const nextStatus = await setProcessDivertEnabled(enabled)
       await mutateStatus(nextStatus, false)
       await mutateAppConfig()
+      if (enabled && nextStatus?.error) {
+        const hint = getDivertErrorHint(nextStatus.error)
+        if (hint) {
+          setDriverErrorModal({ hint, rawError: nextStatus.error })
+        }
+      }
     } catch (e) {
-      notify(e, { variant: 'danger' })
+      const rawError = e instanceof Error ? e.message : String(e)
+      const hint = enabled ? getDivertErrorHint(rawError) : null
+      if (hint) {
+        setDriverErrorModal({ hint, rawError })
+      } else {
+        notify(e, { variant: 'danger' })
+      }
       await mutateStatus().catch(() => {})
       mutateAppConfig()
     } finally {
@@ -573,11 +627,41 @@ const ProcessDivert: React.FC = () => {
           </SettingItem>
         </SettingCard>
 
-        {status?.error && (
-          <div className="rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger break-all">
-            {status.error}
-          </div>
-        )}
+        {status?.error &&
+          (() => {
+            const hint = getDivertErrorHint(status.error)
+            if (!hint) {
+              return (
+                <div className="rounded-lg bg-danger/10 px-3 py-2 text-sm text-danger break-all">
+                  {status.error}
+                </div>
+              )
+            }
+            return (
+              <Card className="border border-danger/50 bg-danger/10">
+                <Card.Content className="py-2.5 px-3 flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex items-start gap-2.5">
+                    <LuShieldAlert className="mt-0.5 shrink-0 text-lg text-danger" />
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-sm font-semibold text-danger">{hint.title}</div>
+                      <div className="text-xs text-danger/90">{hint.summary}</div>
+                      <div className="text-xs font-mono text-danger/80 break-all">
+                        {status.error}
+                      </div>
+                    </div>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="danger-soft"
+                    className="shrink-0"
+                    onPress={() => setDriverErrorModal({ hint, rawError: status.error! })}
+                  >
+                    排查建议
+                  </Button>
+                </Card.Content>
+              </Card>
+            )
+          })()}
 
         <div className="space-y-2">
           <div className="flex items-center justify-between px-1">
@@ -1359,6 +1443,51 @@ const ProcessDivert: React.FC = () => {
                     onPress={handleConfirmWildcard}
                   >
                     加入通配符规则
+                  </Button>
+                </Modal.Footer>
+              </Modal.Dialog>
+            </Modal.Container>
+          </Modal.Backdrop>
+        </Modal>
+      )}
+      {driverErrorModal && (
+        <Modal>
+          <Modal.Backdrop
+            isOpen={true}
+            onOpenChange={(open) => {
+              if (!open) setDriverErrorModal(null)
+            }}
+            variant="blur"
+            className="top-12 h-[calc(100%-48px)]"
+          >
+            <Modal.Container scroll="inside" className="h-full">
+              <Modal.Dialog className="w-140 max-w-[calc(100vw-32px)]">
+                <Modal.Header className="app-drag">
+                  <Modal.Heading className="flex items-center gap-2 text-danger">
+                    <LuShieldAlert className="shrink-0 text-xl" />
+                    <span>{driverErrorModal.hint.title}</span>
+                  </Modal.Heading>
+                </Modal.Header>
+                <Modal.Body className="space-y-3 py-3 text-sm">
+                  <p className="text-default-600">{driverErrorModal.hint.summary}</p>
+                  <div className="space-y-1.5">
+                    <div className="font-medium text-foreground">建议按以下顺序排查：</div>
+                    <ol className="list-decimal pl-5 space-y-1.5 text-default-600">
+                      {driverErrorModal.hint.checklist.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ol>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium text-default-500">原始错误信息</div>
+                    <div className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 font-mono text-xs text-danger break-all select-text">
+                      {driverErrorModal.rawError}
+                    </div>
+                  </div>
+                </Modal.Body>
+                <Modal.Footer>
+                  <Button variant="primary" onPress={() => setDriverErrorModal(null)}>
+                    我知道了
                   </Button>
                 </Modal.Footer>
               </Modal.Dialog>
