@@ -1,7 +1,7 @@
 {
   "name": "prismclash",
   "productName": "PrismClash",
-  "version": "1.26.13",
+  "version": "1.26.14",
   "description": "PrismClash",
   "main": "./out/main/index.js",
   "author": {
