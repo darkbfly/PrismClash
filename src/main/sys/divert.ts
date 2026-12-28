@@ -47,6 +47,21 @@ let cachedFlowOwners: Record<string, FlowOwnerInfo> = {}
 let lastFlowOwnersAt = 0
 let inflightFlowOwners: Promise<Record<string, FlowOwnerInfo>> | null = null
 
+const DIVERT_NOTIFY_ID = 'windivert-guard'
+const DIVERT_HEALTH_INTERVAL_MS = 5000
+const DIVERT_HEALTHY_RESET_MS = 30000
+const DIVERT_RESTART_BACKOFF_MS = [1000, 3000, 10000, 30000]
+const DIVERT_NOTIFY_COOLDOWN_MS = 15000
+
+let healthTimer: NodeJS.Timeout | null = null
+let recoveryTimer: NodeJS.Timeout | null = null
+let recoveryAttempts = 0
+let lastHealthySince = 0
+let lastFailureNotifyAt = 0
+let lastFailureNotifyKey = ''
+let recoveryInFlight = false
+let stoppingIntentional = false
+
 function serializeDivertOp<T>(fn: () => Promise<T>): Promise<T> {
   const run = opQueue.catch(() => {}).then(fn)
   opQueue = run.then(
@@ -82,6 +97,184 @@ function emitStatus(status: ProcessDivertStatus): void {
     mainWindow?.webContents.send('processDivertStatusUpdated', status)
   } catch {
     // ignore
+  }
+}
+
+function clearRecoveryTimer(): void {
+  if (recoveryTimer) {
+    clearTimeout(recoveryTimer)
+    recoveryTimer = null
+  }
+}
+
+function stopHealthWatch(): void {
+  if (healthTimer) {
+    clearInterval(healthTimer)
+    healthTimer = null
+  }
+}
+
+function startHealthWatch(): void {
+  if (healthTimer || process.platform !== 'win32') return
+  healthTimer = setInterval(() => {
+    void checkDivertHealth()
+  }, DIVERT_HEALTH_INTERVAL_MS)
+  healthTimer.unref?.()
+}
+
+function resetRecoveryState(): void {
+  clearRecoveryTimer()
+  recoveryAttempts = 0
+  lastFailureNotifyKey = ''
+}
+
+function notifyDivertIssue(reason: string, willRestart: boolean, detail?: string): void {
+  const now = Date.now()
+  const key = `${willRestart ? 'retry' : 'stop'}:${reason}`
+  if (key === lastFailureNotifyKey && now - lastFailureNotifyAt < DIVERT_NOTIFY_COOLDOWN_MS) {
+    return
+  }
+  lastFailureNotifyKey = key
+  lastFailureNotifyAt = now
+
+  const suffix = willRestart ? '，正在尝试自动重启' : '，自动重启已停止，请检查驱动或安全软件'
+  const body = detail ? `${reason}${suffix}\n${detail}` : `${reason}${suffix}`
+  void showNotification({
+    id: DIVERT_NOTIFY_ID,
+    title: willRestart ? 'WinDivert 进程分流异常' : 'WinDivert 进程分流已停止',
+    body,
+    variant: willRestart ? 'warning' : 'danger'
+  })
+}
+
+async function checkDivertHealth(): Promise<void> {
+  const cur = runtime
+  if (!cur || stoppingIntentional || recoveryInFlight) return
+
+  try {
+    const { data } = await cur.client.get<{
+      running: boolean
+      driverLoaded: boolean
+      error?: string
+    }>('/status', { timeout: 2500 })
+
+    if (runtime !== cur) return
+
+    if (data.running && data.driverLoaded && !data.error) {
+      if (lastHealthySince === 0) {
+        lastHealthySince = Date.now()
+      } else if (
+        recoveryAttempts > 0 &&
+        Date.now() - lastHealthySince >= DIVERT_HEALTHY_RESET_MS
+      ) {
+        recoveryAttempts = 0
+        lastFailureNotifyKey = ''
+      }
+      return
+    }
+
+    lastHealthySince = 0
+    const reason = !data.driverLoaded
+      ? 'WinDivert 驱动未加载或已断开'
+      : data.error
+        ? `WinDivert 运行报错：${data.error}`
+        : 'WinDivert 引擎意外停止'
+    scheduleDivertRecovery(cur, reason)
+  } catch (error) {
+    if (runtime !== cur) return
+    lastHealthySince = 0
+    const msg = error instanceof Error ? error.message : String(error)
+    scheduleDivertRecovery(cur, `WinDivert Sidecar 失去响应（${msg}）`)
+  }
+}
+
+function scheduleDivertRecovery(failedSidecar: SidecarRuntime | null, reason: string): void {
+  if (stoppingIntentional || recoveryInFlight || recoveryTimer) return
+  if (failedSidecar && runtime !== null && runtime !== failedSidecar) return
+
+  // 先标记当前 runtime 失效，避免重复触发
+  if (failedSidecar && runtime === failedSidecar) {
+    runtime = null
+    stopHealthWatch()
+  }
+  lastError = reason
+  lastHealthySince = 0
+
+  void appendAppLog(`[Divert]: health alert: ${reason}\n`).catch(() => {})
+  void getDivertStatus().then(emitStatus).catch(() => {})
+
+  void (async () => {
+    const cfg = await getProcessDivertConfig().catch(() => null)
+    if (!cfg?.enabled || stoppingIntentional) return
+    const mihomoCfg = await getControledMihomoConfig().catch(() => null)
+    if (mihomoCfg?.tun?.enable) return
+
+    if (recoveryAttempts >= DIVERT_RESTART_BACKOFF_MS.length) {
+      notifyDivertIssue(reason, false, `已连续自动重启 ${recoveryAttempts} 次仍失败`)
+      return
+    }
+
+    const attempt = recoveryAttempts + 1
+    const delayMs = DIVERT_RESTART_BACKOFF_MS[recoveryAttempts]
+    recoveryAttempts = attempt
+
+    notifyDivertIssue(reason, true, `第 ${attempt}/${DIVERT_RESTART_BACKOFF_MS.length} 次重连（${Math.round(delayMs / 1000)}s 后）`)
+
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = null
+      void runDivertRecovery()
+    }, delayMs)
+    recoveryTimer.unref?.()
+  })()
+}
+
+async function runDivertRecovery(): Promise<void> {
+  if (stoppingIntentional || recoveryInFlight) return
+  recoveryInFlight = true
+  let nextFailure: { sidecar: SidecarRuntime | null; reason: string } | null = null
+  try {
+    const cfg = await getProcessDivertConfig().catch(() => null)
+    if (!cfg?.enabled || stoppingIntentional) return
+
+    // 先清理可能残留的异常 Sidecar 再重新拉起
+    stoppingIntentional = true
+    try {
+      await stopSidecarInternal()
+    } finally {
+      stoppingIntentional = false
+    }
+    const status = await syncDivertFromConfig()
+    if (status.running && status.driverLoaded && !status.error) {
+      void appendAppLog(`[Divert]: auto-restarted successfully (attempt=${recoveryAttempts})\n`).catch(() => {})
+      void showNotification({
+        id: DIVERT_NOTIFY_ID,
+        title: 'WinDivert 进程分流已自动恢复',
+        body: '驱动与分流引擎已重新加载',
+        variant: 'success'
+      })
+    } else {
+      nextFailure = {
+        sidecar: runtime,
+        reason:
+          status.error || (!status.driverLoaded ? 'WinDivert 驱动未加载' : 'WinDivert 引擎未运行')
+      }
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    // 提权取消时 syncDivertFromConfig 已关闭开关，不再重试
+    if (msg.includes('管理员提权被取消')) {
+      resetRecoveryState()
+      return
+    }
+    nextFailure = {
+      sidecar: null,
+      reason: `WinDivert 自动重启失败：${msg}`
+    }
+  } finally {
+    recoveryInFlight = false
+  }
+  if (nextFailure && !stoppingIntentional) {
+    scheduleDivertRecovery(nextFailure.sidecar, nextFailure.reason)
   }
 }
 
@@ -161,6 +354,8 @@ async function spawnElevatedSidecar(binPath: string): Promise<SidecarRuntime> {
     elevated: true
   }
   runtime = sidecar
+  lastHealthySince = 0
+  startHealthWatch()
   void appendAppLog(`[Divert]: elevated sidecar started (pid=${ready.pid})\n`).catch(() => {})
   return sidecar
 }
@@ -266,14 +461,24 @@ async function spawnSidecar(): Promise<SidecarRuntime> {
     void appendAppLog(`[Divert]: ${chunk.toString()}`).catch(() => {})
   })
 
-  child.once('close', () => {
+  child.once('close', (code, signal) => {
     if (runtime === sidecar) {
       runtime = null
-      void getDivertStatus().then(emitStatus).catch(() => {})
+      stopHealthWatch()
+      if (!stoppingIntentional) {
+        scheduleDivertRecovery(
+          null,
+          `WinDivert Sidecar 意外退出 (code=${code}, signal=${signal})`
+        )
+      } else {
+        void getDivertStatus().then(emitStatus).catch(() => {})
+      }
     }
   })
 
   runtime = sidecar
+  lastHealthySince = 0
+  startHealthWatch()
   return sidecar
 }
 
@@ -317,6 +522,7 @@ async function buildPayload(cfg: ProcessDivertConfig) {
 }
 
 async function stopSidecarInternal(): Promise<void> {
+  stopHealthWatch()
   const cur = runtime
   runtime = null
   cachedFlowOwners = {}
@@ -452,7 +658,13 @@ export async function syncDivertFromConfig(): Promise<ProcessDivertStatus> {
 
     if (!cfg.enabled) {
       lastError = undefined
-      await stopSidecarInternal()
+      resetRecoveryState()
+      stoppingIntentional = true
+      try {
+        await stopSidecarInternal()
+      } finally {
+        stoppingIntentional = false
+      }
       const status = await getDivertStatus()
       emitStatus(status)
       return status
@@ -460,7 +672,13 @@ export async function syncDivertFromConfig(): Promise<ProcessDivertStatus> {
 
     if (mihomoCfg.tun?.enable) {
       lastError = '虚拟网卡 (Tun) 已开启，已自动暂停 WinDivert 进程分流以避免环路'
-      await stopSidecarInternal()
+      resetRecoveryState()
+      stoppingIntentional = true
+      try {
+        await stopSidecarInternal()
+      } finally {
+        stoppingIntentional = false
+      }
       const updated = await saveProcessDivertConfig({ ...cfg, enabled: false })
       void updated
       void showNotification({
@@ -515,13 +733,20 @@ export async function setDivertEnabled(enabled: boolean): Promise<ProcessDivertS
   if (enabled && mihomoCfg.tun?.enable) {
     throw new Error('虚拟网卡 (Tun) 当前处于开启状态，请先关闭 Tun 再启用 WinDivert 进程分流')
   }
+  resetRecoveryState()
   await saveProcessDivertConfig({ ...cfg, enabled })
   return await syncDivertFromConfig()
 }
 
 export async function stopDivert(): Promise<void> {
   await serializeDivertOp(async () => {
-    await stopSidecarInternal()
+    resetRecoveryState()
+    stoppingIntentional = true
+    try {
+      await stopSidecarInternal()
+    } finally {
+      stoppingIntentional = false
+    }
     emitStatus(await getDivertStatus())
   })
 }
@@ -529,7 +754,13 @@ export async function stopDivert(): Promise<void> {
 export async function stopDivertForUpgrade(): Promise<boolean> {
   return await serializeDivertOp(async () => {
     const wasRunning = runtime !== null
-    await stopSidecarInternal()
+    resetRecoveryState()
+    stoppingIntentional = true
+    try {
+      await stopSidecarInternal()
+    } finally {
+      stoppingIntentional = false
+    }
     emitStatus(await getDivertStatus())
     return wasRunning
   })
