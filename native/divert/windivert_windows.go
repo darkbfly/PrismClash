@@ -232,6 +232,9 @@ func (w *WinDivertDLL) Recv(h windows.Handle, buf []byte, addr *Address) (int, e
 }
 
 func (w *WinDivertDLL) Send(h windows.Handle, pkt []byte, addr *Address) (int, error) {
+	if len(pkt) == 0 {
+		return 0, nil
+	}
 	var sendLen uint32
 	r1, _, callErr := w.procSend.Call(
 		uintptr(h),

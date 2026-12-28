@@ -550,12 +550,18 @@ func (m *Manager) packetLoop(dll *WinDivertDLL, h windows.Handle, relay4, relay6
 			}
 			return
 		}
+		if n <= 0 {
+			continue
+		}
 		pkt := buf[:n]
 		m.processOutboundPacket(pkt, &addr, relay4, relay6, true)
 	}
 }
 
 func (m *Manager) processOutboundPacket(pkt []byte, addr *Address, relay4, relay6 uint16, allowHold bool) {
+	if len(pkt) == 0 {
+		return
+	}
 	v, err := ParsePacket(pkt)
 	if err != nil {
 		_ = m.sendPacket(pkt, addr)
