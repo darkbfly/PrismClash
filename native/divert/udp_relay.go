@@ -28,6 +28,7 @@ type udpSession struct {
 	mu         sync.Mutex
 	key        UDPSessionKey
 	ruleID     string
+	owner      FlowOwnerInfo
 	srcIP      net.IP
 	targetPort int
 	addrData   [64]byte
@@ -65,12 +66,13 @@ func (s *udpSession) isClosed() bool {
 }
 
 type UDPRelay struct {
-	mu        sync.Mutex
-	sessions  map[UDPSessionKey]*udpSession
-	onReturn  func(isIPv6 bool, pkt []byte, addrData [64]byte)
-	onTraffic func(ruleID string, upload, download uint64)
-	stopCh    chan struct{}
-	dialFunc  func(proxyAddr string) (net.Conn, *net.UDPAddr, error)
+	mu         sync.Mutex
+	sessions   map[UDPSessionKey]*udpSession
+	onReturn   func(isIPv6 bool, pkt []byte, addrData [64]byte)
+	onTraffic  func(ruleID string, upload, download uint64)
+	flowOwners *FlowOwnerRegistry
+	stopCh     chan struct{}
+	dialFunc   func(proxyAddr string) (net.Conn, *net.UDPAddr, error)
 }
 
 func NewUDPRelay(onTraffic func(ruleID string, upload, download uint64)) *UDPRelay {
@@ -79,6 +81,12 @@ func NewUDPRelay(onTraffic func(ruleID string, upload, download uint64)) *UDPRel
 		onTraffic: onTraffic,
 		dialFunc:  StartSOCKS5UDPAssociate,
 	}
+}
+
+func (r *UDPRelay) SetFlowOwners(reg *FlowOwnerRegistry) {
+	r.mu.Lock()
+	r.flowOwners = reg
+	r.mu.Unlock()
 }
 
 func (r *UDPRelay) Start(onReturn func(isIPv6 bool, pkt []byte, addrData [64]byte)) {
@@ -143,8 +151,25 @@ func (r *UDPRelay) Forward(
 	addrData [64]byte,
 	payload []byte,
 ) error {
+	return r.ForwardWithOwner(ruleID, FlowOwnerInfo{PID: pid, RuleID: ruleID}, isIPv6, pid, srcIP, srcPort, dstIP, dstPort, targetPort, addrData, payload)
+}
+
+// ForwardWithOwner 与 Forward 相同，额外携带真实进程归属信息用于 Mihomo 连接溯源。
+func (r *UDPRelay) ForwardWithOwner(
+	ruleID string,
+	owner FlowOwnerInfo,
+	isIPv6 bool,
+	pid uint32,
+	srcIP net.IP,
+	srcPort uint16,
+	dstIP net.IP,
+	dstPort uint16,
+	targetPort int,
+	addrData [64]byte,
+	payload []byte,
+) error {
 	key := UDPSessionKey{IsIPv6: isIPv6, PID: pid, SrcPort: srcPort}
-	sess := r.getOrCreateSession(key, ruleID, srcIP, targetPort, addrData)
+	sess := r.getOrCreateSession(key, ruleID, owner, srcIP, targetPort, addrData)
 
 	dstCopy := append(net.IP(nil), dstIP...)
 	payloadCopy := append([]byte(nil), payload...)
@@ -170,6 +195,7 @@ func (r *UDPRelay) Forward(
 func (r *UDPRelay) getOrCreateSession(
 	key UDPSessionKey,
 	ruleID string,
+	owner FlowOwnerInfo,
 	srcIP net.IP,
 	targetPort int,
 	addrData [64]byte,
@@ -190,6 +216,7 @@ func (r *UDPRelay) getOrCreateSession(
 	s := &udpSession{
 		key:        key,
 		ruleID:     ruleID,
+		owner:      owner,
 		srcIP:      storedSrc,
 		targetPort: targetPort,
 		addrData:   addrData,
@@ -255,6 +282,17 @@ func (r *UDPRelay) sessionLoop(s *udpSession) {
 		_ = udpConn.Close()
 		_ = ctrl.Close()
 		return
+	}
+
+	r.mu.Lock()
+	flowOwners := r.flowOwners
+	r.mu.Unlock()
+	if flowOwners != nil {
+		if localUDP, ok := udpConn.LocalAddr().(*net.UDPAddr); ok && localUDP.Port > 0 {
+			localPort := uint16(localUDP.Port)
+			flowOwners.Register("udp", localPort, s.owner)
+			defer flowOwners.MarkClosed("udp", localPort)
+		}
 	}
 
 	go r.readLoop(s, udpConn)

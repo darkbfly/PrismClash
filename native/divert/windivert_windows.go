@@ -3,7 +3,9 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
@@ -15,12 +17,21 @@ import (
 
 const (
 	winDivertLayerNetwork      = 0
+	winDivertLayerSocket       = 3
+	winDivertEventSocketBind   = 3
+	winDivertEventSocketConn   = 4
+	winDivertEventSocketAccept = 6
+	winDivertEventSocketClose  = 7
+	winDivertFlagSniff         = 0x0001
+	winDivertFlagRecvOnly      = 0x0004
 	winDivertParamQueueLength  = 0
 	winDivertParamQueueTime    = 1
 	winDivertParamQueueSize    = 2
 	defaultDivertQueueLength   = 16384
 	defaultDivertQueueTimeMs   = 4000
 	defaultDivertQueueSizeByte = 33554432 // 32 MiB
+	socketDivertQueueLength    = 8192
+	socketDivertQueueSizeByte  = 8388608 // 8 MiB
 )
 
 // Address 对应 WinDivert 2.2 的 WINDIVERT_ADDRESS 结构（64位下共 80 字节）。
@@ -29,6 +40,10 @@ type Address struct {
 	Flags     uint32
 	Reserved2 uint32
 	Data      [64]byte
+}
+
+func (a *Address) Event() uint8 {
+	return uint8((a.Flags >> 8) & 0xFF)
 }
 
 func (a *Address) SetOutbound(v bool) {
@@ -62,6 +77,60 @@ func (a *Address) SetChecksumFlags(ip, tcp, udp bool) {
 	if udp {
 		a.Flags |= 1 << 23
 	}
+}
+
+// SocketData 对应 WinDivert 2.2 的 WINDIVERT_DATA_SOCKET 结构。
+type SocketData struct {
+	EndpointID       uint64
+	ParentEndpointID uint64
+	ProcessID        uint32
+	LocalAddr        netip.Addr
+	RemoteAddr       netip.Addr
+	LocalPort        uint16
+	RemotePort       uint16
+	Protocol         uint8
+}
+
+func (a *Address) SocketData() SocketData {
+	d := a.Data[:]
+	return SocketData{
+		EndpointID:       binary.LittleEndian.Uint64(d[0:8]),
+		ParentEndpointID: binary.LittleEndian.Uint64(d[8:16]),
+		ProcessID:        binary.LittleEndian.Uint32(d[16:20]),
+		LocalAddr:        decodeWinDivertIP(d[20:36], a.IPv6()),
+		RemoteAddr:       decodeWinDivertIP(d[36:52], a.IPv6()),
+		LocalPort:        binary.LittleEndian.Uint16(d[52:54]),
+		RemotePort:       binary.LittleEndian.Uint16(d[54:56]),
+		Protocol:         d[56],
+	}
+}
+
+func decodeWinDivertIP(raw []byte, isIPv6 bool) netip.Addr {
+	w0 := binary.LittleEndian.Uint32(raw[0:4])
+	w1 := binary.LittleEndian.Uint32(raw[4:8])
+	w2 := binary.LittleEndian.Uint32(raw[8:12])
+	w3 := binary.LittleEndian.Uint32(raw[12:16])
+
+	var b16 [16]byte
+	binary.BigEndian.PutUint32(b16[0:4], w3)
+	binary.BigEndian.PutUint32(b16[4:8], w2)
+	binary.BigEndian.PutUint32(b16[8:12], w1)
+	binary.BigEndian.PutUint32(b16[12:16], w0)
+
+	addr := netip.AddrFrom16(b16)
+	if !isIPv6 {
+		if addr.Is4In6() {
+			return addr.Unmap()
+		}
+		if addr.IsUnspecified() {
+			return netip.IPv4Unspecified()
+		}
+		return netip.AddrFrom4([4]byte{byte(w0 >> 24), byte(w0 >> 16), byte(w0 >> 8), byte(w0)})
+	}
+	if addr.Is4In6() {
+		return addr.Unmap()
+	}
+	return addr
 }
 
 type WinDivertDLL struct {
@@ -140,12 +209,20 @@ func (w *WinDivertDLL) Open(filter string, layer uint32, priority int16, flags u
 }
 
 func (w *WinDivertDLL) Recv(h windows.Handle, buf []byte, addr *Address) (int, error) {
+	var bufPtr uintptr
+	var bufLen uintptr
 	var recvLen uint32
+	var recvLenPtr uintptr
+	if len(buf) > 0 {
+		bufPtr = uintptr(unsafe.Pointer(&buf[0]))
+		bufLen = uintptr(len(buf))
+		recvLenPtr = uintptr(unsafe.Pointer(&recvLen))
+	}
 	r1, _, callErr := w.procRecv.Call(
 		uintptr(h),
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(len(buf)),
-		uintptr(unsafe.Pointer(&recvLen)),
+		bufPtr,
+		bufLen,
+		recvLenPtr,
 		uintptr(unsafe.Pointer(addr)),
 	)
 	if r1 == 0 {

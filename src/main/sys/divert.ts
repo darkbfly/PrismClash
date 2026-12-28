@@ -1,8 +1,11 @@
-import { ChildProcess, spawn } from 'child_process'
+import { ChildProcess, execFile, spawn } from 'child_process'
 import { createInterface } from 'readline'
 import crypto from 'crypto'
 import { existsSync } from 'fs'
+import { readFile, rm } from 'fs/promises'
+import os from 'os'
 import path from 'path'
+import { promisify } from 'util'
 import axios, { type AxiosInstance } from 'axios'
 import { isRunningAsAdmin } from '@uruhalushia/sparkle-native'
 import { mainWindow } from '..'
@@ -19,16 +22,30 @@ import {
   type RawProcessMetric
 } from '../utils/processMetrics'
 
+const execFileAsync = promisify(execFile)
+
+interface FlowOwnerInfo {
+  process: string
+  processPath: string
+  pid: number
+  ruleId?: string
+  ruleName?: string
+}
+
 interface SidecarRuntime {
-  child: ChildProcess
+  child?: ChildProcess
   client: AxiosInstance
   pid: number
   token: string
+  elevated: boolean
 }
 
 let runtime: SidecarRuntime | null = null
 let opQueue: Promise<void> = Promise.resolve()
 let lastError: string | undefined
+let cachedFlowOwners: Record<string, FlowOwnerInfo> = {}
+let lastFlowOwnersAt = 0
+let inflightFlowOwners: Promise<Record<string, FlowOwnerInfo>> | null = null
 
 function serializeDivertOp<T>(fn: () => Promise<T>): Promise<T> {
   const run = opQueue.catch(() => {}).then(fn)
@@ -68,10 +85,94 @@ function emitStatus(status: ProcessDivertStatus): void {
   }
 }
 
+function escapePsSingleQuoted(value: string): string {
+  return value.replace(/'/g, "''")
+}
+
+async function waitForReadyFile(
+  readyFile: string,
+  timeoutMs = 15000
+): Promise<{ addr: string; pid: number }> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (existsSync(readyFile)) {
+      try {
+        const raw = await readFile(readyFile, 'utf8')
+        const parsed = JSON.parse(raw) as { addr?: string; pid?: number }
+        if (parsed.addr && typeof parsed.pid === 'number' && parsed.pid > 0) {
+          return { addr: parsed.addr, pid: parsed.pid }
+        }
+      } catch {
+        // 文件可能仍在写入，稍后重试
+      }
+    }
+    await new Promise((r) => setTimeout(r, 120))
+  }
+  throw new Error('WinDivert Sidecar 提权启动超时，请检查是否被安全软件拦截或取消了 UAC 授权')
+}
+
+async function spawnElevatedSidecar(binPath: string): Promise<SidecarRuntime> {
+  const token = crypto.randomBytes(24).toString('hex')
+  const readyFile = path.join(
+    os.tmpdir(),
+    `prismclash-divert-ready-${process.pid}-${crypto.randomBytes(6).toString('hex')}.json`
+  )
+  const args = [
+    '--listen',
+    '127.0.0.1:0',
+    '--parent-pid',
+    String(process.pid),
+    '--token',
+    token,
+    '--ready-file',
+    readyFile,
+    '--elevated'
+  ]
+  const psArgs = args.map((a) => `'${escapePsSingleQuoted(a)}'`).join(', ')
+  const cmd = `Start-Process -FilePath '${escapePsSingleQuoted(binPath)}' -ArgumentList @(${psArgs}) -WorkingDirectory '${escapePsSingleQuoted(path.dirname(binPath))}' -Verb RunAs -WindowStyle Hidden`
+
+  try {
+    await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', cmd],
+      { windowsHide: true, timeout: 60000 }
+    )
+  } catch (e) {
+    throw new Error(`管理员提权被取消或失败：${e instanceof Error ? e.message : String(e)}`)
+  }
+
+  let ready: { addr: string; pid: number }
+  try {
+    ready = await waitForReadyFile(readyFile, 15000)
+  } finally {
+    await rm(readyFile, { force: true }).catch(() => {})
+  }
+
+  const client = axios.create({
+    baseURL: `http://${ready.addr}`,
+    headers: { 'X-PrismClash-Token': token },
+    timeout: 5000
+  })
+
+  const sidecar: SidecarRuntime = {
+    client,
+    pid: ready.pid,
+    token,
+    elevated: true
+  }
+  runtime = sidecar
+  void appendAppLog(`[Divert]: elevated sidecar started (pid=${ready.pid})\n`).catch(() => {})
+  return sidecar
+}
+
 async function spawnSidecar(): Promise<SidecarRuntime> {
   const binPath = divertBinaryPath()
   if (!existsSync(binPath)) {
     throw new Error(`未找到 WinDivert Sidecar：${binPath}`)
+  }
+
+  if (!checkIsAdmin()) {
+    return await spawnElevatedSidecar(binPath)
   }
 
   const token = crypto.randomBytes(24).toString('hex')
@@ -157,7 +258,8 @@ async function spawnSidecar(): Promise<SidecarRuntime> {
     child,
     client,
     pid: ready.pid,
-    token
+    token,
+    elevated: false
   }
 
   child.stderr?.on('data', (chunk) => {
@@ -206,6 +308,8 @@ async function buildPayload(cfg: ProcessDivertConfig) {
   return {
     enabled: cfg.enabled,
     bypassPrivateNetwork: cfg.bypassPrivateNetwork,
+    dnsProxyEnabled: cfg.dnsProxyEnabled === true,
+    dnsUpstreams: cfg.dnsUpstreams,
     excludedPids: Array.from(excludedPids),
     excludedPorts: Array.from(excludedPorts),
     rules
@@ -215,6 +319,8 @@ async function buildPayload(cfg: ProcessDivertConfig) {
 async function stopSidecarInternal(): Promise<void> {
   const cur = runtime
   runtime = null
+  cachedFlowOwners = {}
+  lastFlowOwnersAt = 0
   if (!cur) return
 
   try {
@@ -222,7 +328,9 @@ async function stopSidecarInternal(): Promise<void> {
   } catch {
     // ignore
   }
-  await stopChildProcess(cur.child)
+  if (cur.child) {
+    await stopChildProcess(cur.child)
+  }
 }
 
 export async function getDivertStatus(): Promise<ProcessDivertStatus> {
@@ -366,14 +474,6 @@ export async function syncDivertFromConfig(): Promise<ProcessDivertStatus> {
       return status
     }
 
-    if (!checkIsAdmin()) {
-      const msg = '需要管理员权限才能加载 WinDivert 驱动，请以管理员身份运行 PrismClash'
-      lastError = msg
-      await stopSidecarInternal()
-      emitStatus(await getDivertStatus())
-      throw new Error(msg)
-    }
-
     try {
       if (!runtime) {
         await spawnSidecar()
@@ -395,6 +495,11 @@ export async function syncDivertFromConfig(): Promise<ProcessDivertStatus> {
         lastError = error instanceof Error ? error.message : String(error)
       }
       await stopSidecarInternal()
+      // 提权被取消时自动回滚开关状态，避免后续反复弹 UAC
+      if (lastError.includes('管理员提权被取消')) {
+        await saveProcessDivertConfig({ ...cfg, enabled: false }).catch(() => {})
+        mainWindow?.webContents.send('appConfigUpdated')
+      }
       const status = await getDivertStatus()
       emitStatus(status)
       throw new Error(lastError)
@@ -464,6 +569,75 @@ async function fetchMetricsViaDivert(
     }
   }
   return out
+}
+
+function isLoopbackSource(ip?: string): boolean {
+  if (!ip) return false
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1'
+}
+
+function needsDivertFlowAttribution(conn: ControllerConnectionDetail): boolean {
+  if (!isLoopbackSource(conn.metadata?.sourceIP)) return false
+  if (!conn.metadata?.sourcePort) return false
+  const proc = (conn.metadata.process || '').trim().toLowerCase()
+  return proc === '' || proc === 'prismclash-divert.exe' || proc === 'prismclash-divert'
+}
+
+async function fetchDivertFlowOwners(cur: SidecarRuntime): Promise<Record<string, FlowOwnerInfo>> {
+  if (inflightFlowOwners) return inflightFlowOwners
+  inflightFlowOwners = cur.client
+    .get<Record<string, FlowOwnerInfo>>('/flow-owners', { timeout: 600 })
+    .then((res) => {
+      if (res.data && typeof res.data === 'object') {
+        cachedFlowOwners = res.data
+        lastFlowOwnersAt = Date.now()
+      }
+      return cachedFlowOwners
+    })
+    .catch(() => cachedFlowOwners)
+    .finally(() => {
+      inflightFlowOwners = null
+    })
+  return inflightFlowOwners
+}
+
+/**
+ * 将经由 prismclash-divert.exe 转接的 Mihomo 回环连接还原为真实来源进程名与路径。
+ */
+export async function enrichMihomoConnectionsWithDivert(
+  data: ControllerConnections
+): Promise<ControllerConnections> {
+  const cur = runtime
+  if (process.platform !== 'win32' || !cur || !Array.isArray(data?.connections)) {
+    return data
+  }
+  const candidates = data.connections.filter(needsDivertFlowAttribution)
+  if (candidates.length === 0) {
+    return data
+  }
+
+  let owners = cachedFlowOwners
+  const stale = Date.now() - lastFlowOwnersAt > 400
+  const hasMiss = candidates.some((c) => {
+    const key = `${(c.metadata.network || 'tcp').toLowerCase()}:${c.metadata.sourcePort}`
+    return !owners[key]
+  })
+  if (stale || hasMiss) {
+    owners = await fetchDivertFlowOwners(cur)
+  }
+
+  for (const c of candidates) {
+    const key = `${(c.metadata.network || 'tcp').toLowerCase()}:${c.metadata.sourcePort}`
+    const owner = owners[key]
+    if (!owner) continue
+    if (owner.process) {
+      c.metadata.process = owner.process
+    }
+    if (owner.processPath) {
+      c.metadata.processPath = owner.processPath
+    }
+  }
+  return data
 }
 
 export function initDivertWatchers(): void {

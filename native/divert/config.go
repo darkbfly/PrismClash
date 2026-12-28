@@ -19,6 +19,8 @@ type ProcessRule struct {
 type DivertConfig struct {
 	Enabled              bool          `json:"enabled"`
 	BypassPrivateNetwork bool          `json:"bypassPrivateNetwork"`
+	DNSProxyEnabled      bool          `json:"dnsProxyEnabled,omitempty"`
+	DNSUpstreams         []string      `json:"dnsUpstreams,omitempty"`
 	ExcludedPIDs         []uint32      `json:"excludedPids"`
 	ExcludedPorts        []uint16      `json:"excludedPorts"`
 	Rules                []ProcessRule `json:"rules"`

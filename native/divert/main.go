@@ -25,6 +25,8 @@ func main() {
 	listenAddr := flag.String("listen", "127.0.0.1:0", "control server listen address")
 	token := flag.String("token", "", "auth token")
 	parentPID := flag.Int("parent-pid", 0, "parent process PID to watch")
+	readyFile := flag.String("ready-file", "", "optional path to write READY json for UAC-elevated launch")
+	elevated := flag.Bool("elevated", false, "running via UAC elevation without inherited stdin pipe")
 	flag.Parse()
 
 	mgr := NewManager()
@@ -53,6 +55,11 @@ func main() {
 	mux.HandleFunc("GET /status", authWrap(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(mgr.Status())
+	}))
+
+	mux.HandleFunc("GET /flow-owners", authWrap(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(mgr.FlowOwners())
 	}))
 
 	mux.HandleFunc("GET /metrics", authWrap(func(w http.ResponseWriter, r *http.Request) {
@@ -113,15 +120,17 @@ func main() {
 		}
 	}()
 
-	// Watch stdin EOF and optional parent PID so driver handle never leaks on parent crash.
-	go func() {
-		_, _ = io.Copy(io.Discard, os.Stdin)
-		select {
-		case <-done:
-		default:
-			close(done)
-		}
-	}()
+	// 非 UAC 提权模式下监听 stdin EOF；提权模式无继承 stdin 管道，仅依靠 --parent-pid 退出监测和 /shutdown。
+	if !*elevated {
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			select {
+			case <-done:
+			default:
+				close(done)
+			}
+		}()
+	}
 
 	if *parentPID > 0 {
 		go watchParentPID(uint32(*parentPID), done)
@@ -134,6 +143,14 @@ func main() {
 		"addr": ln.Addr().String(),
 		"pid":  os.Getpid(),
 	})
+	if *readyFile != "" {
+		tmpPath := *readyFile + ".tmp"
+		if writeErr := os.WriteFile(tmpPath, readyPayload, 0o600); writeErr == nil {
+			_ = os.Rename(tmpPath, *readyFile)
+		} else {
+			log.Printf("write ready file failed: %v", writeErr)
+		}
+	}
 	fmt.Printf("READY %s\n", string(readyPayload))
 
 	select {

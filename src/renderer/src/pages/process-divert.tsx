@@ -366,6 +366,14 @@ const ProcessDivert: React.FC = () => {
     }
   }
 
+  const handleToggleDnsProxy = async (dnsProxyEnabled: boolean): Promise<void> => {
+    try {
+      await persistConfig({ ...divertConfig, dnsProxyEnabled })
+    } catch (e) {
+      notify(e, { variant: 'danger' })
+    }
+  }
+
   const handleSaveRule = async (): Promise<void> => {
     if (!editingRule) return
     try {
@@ -552,10 +560,10 @@ const ProcessDivert: React.FC = () => {
           </Card>
         )}
 
-        {status && !status.isAdmin && (
-          <Card className="border border-danger bg-danger/10">
-            <Card.Content className="py-2.5 px-3 text-sm text-danger">
-              当前进程未具备管理员权限，无法加载 WinDivert 驱动。请以管理员身份启动 PrismClash。
+        {status && !status.isAdmin && !status.running && (
+          <Card className="border border-primary/40 bg-primary/10">
+            <Card.Content className="py-2.5 px-3 text-sm text-primary">
+              当前主程序为普通权限模式，开启进程分流时将通过 UAC 按需提权启动独立的 WinDivert 引擎。
             </Card.Content>
           </Card>
         )}
@@ -597,6 +605,25 @@ const ProcessDivert: React.FC = () => {
               isSelected={divertConfig.bypassPrivateNetwork}
               isDisabled={saving}
               onChange={(v) => void handleToggleBypassPrivate(v)}
+            >
+              <Switch.Content>
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+              </Switch.Content>
+            </Switch>
+          </SettingItem>
+          <SettingItem
+            compatKey="legacy"
+            title="透明 DNS 防泄露（命中规则进程的 53 端口经代理 TCP 解析）"
+            divider
+          >
+            <Switch
+              size="sm"
+              aria-label="透明 DNS 防泄露"
+              isSelected={Boolean(divertConfig.dnsProxyEnabled)}
+              isDisabled={saving}
+              onChange={(v) => void handleToggleDnsProxy(v)}
             >
               <Switch.Content>
                 <Switch.Control>

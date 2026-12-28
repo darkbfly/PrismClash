@@ -80,9 +80,14 @@ export function validatePortInstances(
 }
 
 export function normalizeProcessDivertConfig(config: ProcessDivertConfig): ProcessDivertConfig {
+  const dnsUpstreams = Array.isArray(config.dnsUpstreams)
+    ? config.dnsUpstreams.map((s) => String(s || '').trim()).filter(Boolean)
+    : undefined
   return {
     enabled: Boolean(config.enabled),
     bypassPrivateNetwork: config.bypassPrivateNetwork !== false,
+    dnsProxyEnabled: config.dnsProxyEnabled === true,
+    ...(dnsUpstreams && dnsUpstreams.length > 0 ? { dnsUpstreams } : {}),
     rules: Array.isArray(config.rules)
       ? config.rules.map((rule) => ({
           id: String(rule.id || '').trim(),

@@ -1,6 +1,7 @@
 import axios, { AxiosInstance } from 'axios'
 import { getAppConfig, getControledMihomoConfig } from '../config'
 import { mainWindow } from '..'
+import { enrichMihomoConnectionsWithDivert } from '../sys/divert'
 import WebSocket from 'ws'
 import { customTrayWindow, tray } from '../resolve/tray'
 import { calcTraffic } from '../utils/calc'
@@ -556,7 +557,14 @@ const mihomoConnections = async (): Promise<void> => {
     const data = e.data as string
     connectionsRetry = 10
     try {
-      mainWindow?.webContents.send('mihomoConnections', JSON.parse(data) as ControllerConnections)
+      const parsed = JSON.parse(data) as ControllerConnections
+      void enrichMihomoConnectionsWithDivert(parsed)
+        .then((enriched) => {
+          mainWindow?.webContents.send('mihomoConnections', enriched)
+        })
+        .catch(() => {
+          mainWindow?.webContents.send('mihomoConnections', parsed)
+        })
     } catch {
       // ignore
     }

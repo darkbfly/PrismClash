@@ -120,6 +120,22 @@ func NewProcTracker() *ProcTracker {
 	}
 }
 
+// GetProcessInfo 返回缓存中指定 PID 的进程名与完整路径（优先活跃表，回退墓碑表）。
+func (t *ProcTracker) GetProcessInfo(pid uint32) (ProcInfo, bool) {
+	if pid == 0 {
+		return ProcInfo{}, false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if info, ok := t.procs[pid]; ok {
+		return info, true
+	}
+	if tomb, ok := t.tombstones[pid]; ok {
+		return tomb.info, true
+	}
+	return ProcInfo{}, false
+}
+
 func MatchRule(info ProcInfo, rule ProcessRule) bool {
 	if !rule.Enabled || strings.TrimSpace(rule.Pattern) == "" {
 		return false

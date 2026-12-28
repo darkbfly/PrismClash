@@ -38,6 +38,10 @@ func makeTCPNatKey(isIPv6 bool, srcIP net.IP, srcPort uint16) TCPNatKey {
 type TCPNatEntry struct {
 	ConnID      uint64
 	RuleID      string
+	RuleName    string
+	PID         uint32
+	ProcessName string
+	ProcessPath string
 	SrcIP       net.IP
 	SrcPort     uint16
 	OrigDstIP   net.IP
@@ -60,6 +64,8 @@ type TCPRelay struct {
 	port6       uint16
 	onTraffic   func(ruleID string, upload, download uint64)
 	onTarget    func(ruleID string, target string)
+	flowOwners  *FlowOwnerRegistry
+	dnsCache    *ReverseDNSCache
 	stopCh      chan struct{}
 }
 
@@ -74,6 +80,18 @@ func NewTCPRelay(onTraffic func(ruleID string, upload, download uint64)) *TCPRel
 func (r *TCPRelay) SetTargetRecorder(fn func(ruleID string, target string)) {
 	r.mu.Lock()
 	r.onTarget = fn
+	r.mu.Unlock()
+}
+
+func (r *TCPRelay) SetFlowOwners(reg *FlowOwnerRegistry) {
+	r.mu.Lock()
+	r.flowOwners = reg
+	r.mu.Unlock()
+}
+
+func (r *TCPRelay) SetDNSCache(cache *ReverseDNSCache) {
+	r.mu.Lock()
+	r.dnsCache = cache
 	r.mu.Unlock()
 }
 
@@ -315,7 +333,14 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, isIPv6 bool) {
 	targetHost, initialBuf := PeekHostFromConn(clientConn, defaultPeekTimout)
 	r.mu.RLock()
 	onTarget := r.onTarget
+	flowOwners := r.flowOwners
+	dnsCache := r.dnsCache
 	r.mu.RUnlock()
+	if targetHost == "" && dnsCache != nil && entry.OrigDstIP != nil {
+		if domain, ok := dnsCache.Lookup(entry.OrigDstIP); ok {
+			targetHost = domain
+		}
+	}
 	if onTarget != nil && entry.RuleID != "" {
 		target := targetHost
 		if target == "" && entry.OrigDstIP != nil {
@@ -331,6 +356,20 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, isIPv6 bool) {
 		return
 	}
 	defer upstream.Close()
+
+	if flowOwners != nil {
+		if localTCP, ok := upstream.LocalAddr().(*net.TCPAddr); ok && localTCP.Port > 0 {
+			localPort := uint16(localTCP.Port)
+			flowOwners.Register("tcp", localPort, FlowOwnerInfo{
+				Process:     entry.ProcessName,
+				ProcessPath: entry.ProcessPath,
+				PID:         entry.PID,
+				RuleID:      entry.RuleID,
+				RuleName:    entry.RuleName,
+			})
+			defer flowOwners.MarkClosed("tcp", localPort)
+		}
+	}
 
 	ruleID := entry.RuleID
 	r.trackConn(ruleID, 1)

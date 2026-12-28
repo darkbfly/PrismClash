@@ -98,6 +98,7 @@ func (c *tcpPIDCache) reset() {
 
 type Manager struct {
 	mu             sync.RWMutex
+	sendMu         sync.Mutex
 	cfg            DivertConfig
 	excludedPID    map[uint32]struct{}
 	excludedPrt    map[uint16]struct{}
@@ -106,9 +107,16 @@ type Manager struct {
 	tcpRelay       *TCPRelay
 	udpRelay       *UDPRelay
 	tcpPIDCache    *tcpPIDCache
+	endpoints      *EndpointTable
+	holdQueue      *HoldQueue
+	flowOwners     *FlowOwnerRegistry
+	dnsCache       *ReverseDNSCache
 	dll            *WinDivertDLL
 	handle         windows.Handle
+	socketHandle   windows.Handle
+	socketEnabled  bool
 	desiredFilter  string
+	stopCh         chan struct{}
 	selfPID        uint32
 	running        bool
 	lastError      string
@@ -119,18 +127,35 @@ type Manager struct {
 
 func NewManager() *Manager {
 	traffic := NewRuleTrafficTracker()
+	flowOwners := NewFlowOwnerRegistry()
+	dnsCache := NewReverseDNSCache(defaultReverseCacheMaxSize)
+
 	tcpRelay := NewTCPRelay(traffic.Add)
 	tcpRelay.SetTargetRecorder(traffic.RecordTarget)
+	tcpRelay.SetFlowOwners(flowOwners)
+	tcpRelay.SetDNSCache(dnsCache)
+
+	udpRelay := NewUDPRelay(traffic.Add)
+	udpRelay.SetFlowOwners(flowOwners)
+
 	return &Manager{
 		excludedPID: make(map[uint32]struct{}),
 		excludedPrt: make(map[uint16]struct{}),
 		tracker:     NewProcTracker(),
 		traffic:     traffic,
 		tcpRelay:    tcpRelay,
-		udpRelay:    NewUDPRelay(traffic.Add),
+		udpRelay:    udpRelay,
 		tcpPIDCache: newTCPPIDCache(),
+		endpoints:   NewEndpointTable(),
+		holdQueue:   NewHoldQueue(holdQueueDefaultTTL),
+		flowOwners:  flowOwners,
+		dnsCache:    dnsCache,
 		selfPID:     uint32(os.Getpid()),
 	}
+}
+
+func (m *Manager) FlowOwners() map[string]FlowOwnerInfo {
+	return m.flowOwners.Snapshot()
 }
 
 func (m *Manager) ApplyConfig(cfg DivertConfig) error {
@@ -169,7 +194,7 @@ func (m *Manager) ApplyConfig(cfg DivertConfig) error {
 	return nil
 }
 
-func buildDivertFilters(port4, port6 uint16, bypassPrivate bool, excludedPorts map[uint16]struct{}) (optimizedFilter, baseFilter string) {
+func buildDivertFilters(port4, port6 uint16, bypassPrivate, dnsProxyEnabled bool, excludedPorts map[uint16]struct{}) (optimizedFilter, baseFilter string) {
 	baseFilter = fmt.Sprintf("(outbound and !loopback and (tcp or udp)) or (tcp and tcp.SrcPort == %d)", port4)
 	if port6 != 0 {
 		baseFilter = fmt.Sprintf("%s or (tcp and tcp.SrcPort == %d)", baseFilter, port6)
@@ -193,10 +218,12 @@ func buildDivertFilters(port4, port6 uint16, bypassPrivate bool, excludedPorts m
 		}
 	}
 	if bypassPrivate {
-		outboundFilter = fmt.Sprintf(
-			"(%s) and (ipv6 or ((ip.DstAddr < 10.0.0.0 or ip.DstAddr > 10.255.255.255) and (ip.DstAddr < 172.16.0.0 or ip.DstAddr > 172.31.255.255) and (ip.DstAddr < 192.168.0.0 or ip.DstAddr > 192.168.255.255)))",
-			outboundFilter,
-		)
+		privateCond := "((ip.DstAddr < 10.0.0.0 or ip.DstAddr > 10.255.255.255) and (ip.DstAddr < 172.16.0.0 or ip.DstAddr > 172.31.255.255) and (ip.DstAddr < 192.168.0.0 or ip.DstAddr > 192.168.255.255))"
+		if dnsProxyEnabled {
+			outboundFilter = fmt.Sprintf("(%s) and (ipv6 or (udp and udp.DstPort == 53) or %s)", outboundFilter, privateCond)
+		} else {
+			outboundFilter = fmt.Sprintf("(%s) and (ipv6 or %s)", outboundFilter, privateCond)
+		}
 	}
 
 	optimizedFilter = fmt.Sprintf("(%s) or (tcp and tcp.SrcPort == %d)", outboundFilter, port4)
@@ -230,7 +257,7 @@ func (m *Manager) openDivertHandle(dll *WinDivertDLL, optimizedFilter, baseFilte
 	return h, usedFilter, nil
 }
 
-// reloadFilterIfNeeded 在 BypassPrivateNetwork 或 ExcludedPorts 变化时无感重建 WinDivert 句柄，不中断已有连接。
+// reloadFilterIfNeeded 在 BypassPrivateNetwork / DNSProxyEnabled / ExcludedPorts 变化时无感重建 WinDivert 句柄，不中断已有连接。
 func (m *Manager) reloadFilterIfNeeded() error {
 	port4, port6 := m.tcpRelay.Ports()
 	m.mu.Lock()
@@ -238,7 +265,7 @@ func (m *Manager) reloadFilterIfNeeded() error {
 		m.mu.Unlock()
 		return nil
 	}
-	optimizedFilter, baseFilter := buildDivertFilters(port4, port6, m.cfg.BypassPrivateNetwork, m.excludedPrt)
+	optimizedFilter, baseFilter := buildDivertFilters(port4, port6, m.cfg.BypassPrivateNetwork, m.cfg.DNSProxyEnabled, m.excludedPrt)
 	if optimizedFilter == m.desiredFilter {
 		m.mu.Unlock()
 		return nil
@@ -269,22 +296,29 @@ func (m *Manager) isHandleActive(h windows.Handle) bool {
 	return m.running && m.handle == h
 }
 
-func (m *Manager) sendInboundUDP(isIPv6 bool, inboundPkt []byte, addrData [64]byte) {
+func (m *Manager) sendPacket(pkt []byte, addr *Address) error {
 	m.mu.RLock()
 	dll := m.dll
 	h := m.handle
 	running := m.running
 	m.mu.RUnlock()
 	if !running || dll == nil || h == 0 {
-		return
+		return nil
 	}
+	m.sendMu.Lock()
+	_, err := dll.Send(h, pkt, addr)
+	m.sendMu.Unlock()
+	return err
+}
+
+func (m *Manager) sendInboundUDP(isIPv6 bool, inboundPkt []byte, addrData [64]byte) {
 	var sendAddr Address
 	sendAddr.Data = addrData
 	sendAddr.SetOutbound(false)
 	sendAddr.SetIPv6(isIPv6)
 	sendAddr.SetChecksumFlags(false, false, false)
-	if _, sendErr := dll.Send(h, inboundPkt, &sendAddr); sendErr != nil {
-		log.Printf("[divert] udp inbound send failed (ipv6=%v): %v", isIPv6, sendErr)
+	if err := m.sendPacket(inboundPkt, &sendAddr); err != nil {
+		log.Printf("[divert] udp inbound send failed (ipv6=%v): %v", isIPv6, err)
 	}
 }
 
@@ -307,24 +341,47 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("start tcp relay: %w", err)
 	}
 
-	optimizedFilter, baseFilter := buildDivertFilters(port4, port6, m.cfg.BypassPrivateNetwork, m.excludedPrt)
+	// 优先打开 SOCKET 层只读嗅探句柄，实时追踪 socket -> PID 归属；失败时平滑降级为纯 iphlpapi 模式。
+	var sockH windows.Handle
+	sockEnabled := false
+	if sh, sockErr := dll.Open("tcp or udp", winDivertLayerSocket, 1000, winDivertFlagSniff|winDivertFlagRecvOnly); sockErr == nil {
+		_ = dll.SetParam(sh, winDivertParamQueueLength, socketDivertQueueLength)
+		_ = dll.SetParam(sh, winDivertParamQueueSize, socketDivertQueueSizeByte)
+		sockH = sh
+		sockEnabled = true
+	} else {
+		log.Printf("[divert] open SOCKET layer failed (degraded to iphlpapi): %v", sockErr)
+	}
+
+	optimizedFilter, baseFilter := buildDivertFilters(port4, port6, m.cfg.BypassPrivateNetwork, m.cfg.DNSProxyEnabled, m.excludedPrt)
 	h, _, err := m.openDivertHandle(dll, optimizedFilter, baseFilter)
 	if err != nil {
+		if sockH != 0 {
+			_ = dll.Close(sockH)
+		}
 		m.tcpRelay.Stop()
 		m.lastError = err.Error()
 		return err
 	}
 
+	stopCh := make(chan struct{})
 	m.dll = dll
 	m.handle = h
+	m.socketHandle = sockH
+	m.socketEnabled = sockEnabled
 	m.desiredFilter = optimizedFilter
+	m.stopCh = stopCh
 	m.running = true
 	m.lastError = ""
 
 	m.udpRelay.Start(m.sendInboundUDP)
 
+	if sockEnabled {
+		go m.socketLoop(dll, sockH, port4, port6)
+	}
+	go m.maintenanceLoop(stopCh, port4, port6)
 	go m.packetLoop(dll, h, port4, port6)
-	log.Printf("[divert] started (relay4=%d relay6=%d)", port4, port6)
+	log.Printf("[divert] started (relay4=%d relay6=%d socketLayer=%v)", port4, port6, sockEnabled)
 	return nil
 }
 
@@ -336,17 +393,32 @@ func (m *Manager) Stop() {
 	}
 	dll := m.dll
 	h := m.handle
+	sockH := m.socketHandle
+	stopCh := m.stopCh
 	m.running = false
 	m.handle = 0
+	m.socketHandle = 0
+	m.socketEnabled = false
 	m.desiredFilter = ""
+	m.stopCh = nil
 	m.mu.Unlock()
 
+	if stopCh != nil {
+		close(stopCh)
+	}
+	if dll != nil && sockH != 0 {
+		_ = dll.Close(sockH)
+	}
 	if dll != nil && h != 0 {
 		_ = dll.Close(h)
 	}
+	_ = m.holdQueue.DrainAll()
+	m.endpoints.Reset()
 	m.udpRelay.Stop()
 	m.tcpRelay.Stop()
 	m.tcpPIDCache.reset()
+	m.flowOwners.Reset()
+	m.dnsCache.Reset()
 	m.traffic.Reset()
 	log.Println("[divert] stopped")
 }
@@ -392,26 +464,75 @@ func (m *Manager) Status() StatusReport {
 	}
 }
 
-func (m *Manager) isRunning() bool {
+func (m *Manager) snapshotConfig() (DivertConfig, map[uint32]struct{}, map[uint16]struct{}, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.running
+	return m.cfg, m.excludedPID, m.excludedPrt, m.socketEnabled
 }
 
-func (m *Manager) snapshotConfig() (DivertConfig, map[uint32]struct{}, map[uint16]struct{}) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.cfg, m.excludedPID, m.excludedPrt
-}
-
-func shouldBypassAddress(dstIP net.IP, bypassPrivate bool) bool {
+func shouldBypassAddress(dstIP net.IP, bypassPrivate, allowPrivateDNS bool) bool {
 	if dstIP.IsLoopback() || dstIP.IsMulticast() || dstIP.IsLinkLocalUnicast() || dstIP.IsLinkLocalMulticast() || dstIP.Equal(net.IPv4bcast) {
 		return true
 	}
-	if bypassPrivate && dstIP.IsPrivate() {
+	if bypassPrivate && !allowPrivateDNS && dstIP.IsPrivate() {
 		return true
 	}
 	return false
+}
+
+func (m *Manager) socketLoop(dll *WinDivertDLL, sockH windows.Handle, relay4, relay6 uint16) {
+	var addr Address
+	for {
+		if _, err := dll.Recv(sockH, nil, &addr); err != nil {
+			return
+		}
+		sd := addr.SocketData()
+		if sd.Protocol != ipProtoTCP && sd.Protocol != ipProtoUDP {
+			continue
+		}
+		switch addr.Event() {
+		case winDivertEventSocketBind, winDivertEventSocketConn, winDivertEventSocketAccept:
+			if sd.ProcessID != 0 && sd.LocalPort != 0 {
+				m.endpoints.Upsert(sd.Protocol, sd.LocalAddr, sd.LocalPort, sd.ProcessID, sd.EndpointID)
+				if released := m.holdQueue.ReleaseByEndpoint(sd.Protocol, sd.LocalPort); len(released) > 0 {
+					for _, hp := range released {
+						var pktAddr Address
+						pktAddr.Flags = hp.flags
+						pktAddr.Data = hp.addrData
+						m.processOutboundPacket(hp.pkt, &pktAddr, relay4, relay6, false)
+					}
+				}
+			}
+		case winDivertEventSocketClose:
+			m.endpoints.MarkClosed(sd.Protocol, sd.LocalAddr, sd.LocalPort, sd.EndpointID)
+		}
+	}
+}
+
+func (m *Manager) maintenanceLoop(stopCh <-chan struct{}, relay4, relay6 uint16) {
+	holdTicker := time.NewTicker(5 * time.Millisecond)
+	pruneTicker := time.NewTicker(5 * time.Second)
+	defer holdTicker.Stop()
+	defer pruneTicker.Stop()
+
+	for {
+		select {
+		case <-stopCh:
+			return
+		case now := <-holdTicker.C:
+			if expired := m.holdQueue.DrainExpired(now); len(expired) > 0 {
+				for _, hp := range expired {
+					var pktAddr Address
+					pktAddr.Flags = hp.flags
+					pktAddr.Data = hp.addrData
+					m.processOutboundPacket(hp.pkt, &pktAddr, relay4, relay6, false)
+				}
+			}
+		case <-pruneTicker.C:
+			m.endpoints.Prune(endpointCloseGraceTime)
+			m.flowOwners.Prune()
+		}
+	}
 }
 
 func (m *Manager) packetLoop(dll *WinDivertDLL, h windows.Handle, relay4, relay6 uint16) {
@@ -430,121 +551,211 @@ func (m *Manager) packetLoop(dll *WinDivertDLL, h windows.Handle, relay4, relay6
 			return
 		}
 		pkt := buf[:n]
-		v, err := ParsePacket(pkt)
-		if err != nil {
-			_, _ = dll.Send(h, pkt, &addr)
-			continue
+		m.processOutboundPacket(pkt, &addr, relay4, relay6, true)
+	}
+}
+
+func (m *Manager) processOutboundPacket(pkt []byte, addr *Address, relay4, relay6 uint16, allowHold bool) {
+	v, err := ParsePacket(pkt)
+	if err != nil {
+		_ = m.sendPacket(pkt, addr)
+		return
+	}
+
+	isV6 := v.Version == 6
+
+	// 处理本地 TCP Relay 返回包：将 SrcIP:SrcPort 还原为原始目标端点
+	if v.Protocol == ipProtoTCP && ((v.SrcPort == relay4 && !isV6) || (relay6 != 0 && v.SrcPort == relay6 && isV6)) {
+		if entry, ok := m.tcpRelay.GetNAT(isV6, v.DstIP, v.DstPort); ok {
+			RewriteEndpoints(pkt, v, entry.OrigDstIP, entry.SrcIP, entry.OrigDstPort, entry.SrcPort)
 		}
+		addr.SetOutbound(false)
+		addr.SetIPv6(isV6)
+		addr.SetChecksumFlags(false, false, false)
+		if sendErr := m.sendPacket(pkt, addr); sendErr != nil {
+			log.Printf("[divert] tcp inbound send failed (ipv6=%v dstPort=%d): %v", isV6, v.DstPort, sendErr)
+		}
+		return
+	}
 
-		isV6 := v.Version == 6
+	if isV6 && relay6 == 0 && v.Protocol == ipProtoTCP {
+		_ = m.sendPacket(pkt, addr)
+		return
+	}
 
-		// 处理本地 TCP Relay 返回包：将 SrcIP:SrcPort 还原为原始目标端点
-		if v.Protocol == ipProtoTCP && ((v.SrcPort == relay4 && !isV6) || (relay6 != 0 && v.SrcPort == relay6 && isV6)) {
-			if entry, ok := m.tcpRelay.GetNAT(isV6, v.DstIP, v.DstPort); ok {
-				RewriteEndpoints(pkt, v, entry.OrigDstIP, entry.SrcIP, entry.OrigDstPort, entry.SrcPort)
+	cfg, excludedPIDs, excludedPorts, socketEnabled := m.snapshotConfig()
+
+	allowPrivateDNS := cfg.DNSProxyEnabled && v.Protocol == ipProtoUDP && v.DstPort == 53
+	if shouldBypassAddress(v.DstIP, cfg.BypassPrivateNetwork, allowPrivateDNS) {
+		_ = m.sendPacket(pkt, addr)
+		return
+	}
+	if _, isProxyPort := excludedPorts[v.DstPort]; isProxyPort && (v.DstIP.IsLoopback() || v.DstIP.IsUnspecified() || v.DstIP.Equal(v.SrcIP)) {
+		_ = m.sendPacket(pkt, addr)
+		return
+	}
+
+	protoName := "tcp"
+	if v.Protocol == ipProtoUDP {
+		protoName = "udp"
+	}
+
+	isPureSYN := v.Protocol == ipProtoTCP && (v.TCPFlags&0x02) != 0 && (v.TCPFlags&0x10) == 0
+	pid, ok := m.resolvePacketPID(v.Protocol, protoName, isV6, isPureSYN, socketEnabled, allowHold, v.SrcIP, v.DstIP, v.SrcPort, v.DstPort)
+	if !ok || pid == 0 {
+		// 若 SOCKET 层已启用且允许暂存，首包进入 HoldQueue 等待最多 25ms，避免热路径 sleep 与漏分流
+		if socketEnabled && allowHold && (isPureSYN || v.Protocol == ipProtoUDP) {
+			if m.holdQueue.Enqueue(v.Protocol, v.SrcPort, pkt, addr.Flags, addr.Data, time.Now()) {
+				return
 			}
-			addr.SetOutbound(false)
-			addr.SetIPv6(isV6)
-			addr.SetChecksumFlags(false, false, false)
-			if _, sendErr := dll.Send(h, pkt, &addr); sendErr != nil {
-				log.Printf("[divert] tcp inbound send failed (ipv6=%v dstPort=%d): %v", isV6, v.DstPort, sendErr)
+		}
+		m.recordUnresolvedPacket(protoName, v.DstIP, v.DstPort)
+		_ = m.sendPacket(pkt, addr)
+		return
+	}
+	if _, excluded := excludedPIDs[pid]; excluded {
+		_ = m.sendPacket(pkt, addr)
+		return
+	}
+
+	rule, matched := m.tracker.MatchProcessRules(pid, cfg.Rules, protoName, v.DstIP, v.DstPort)
+	if !matched {
+		_ = m.sendPacket(pkt, addr)
+		return
+	}
+
+	m.matchedPkts.Add(1)
+	m.traffic.RecordPID(rule.ID, pid)
+
+	switch strings.ToLower(rule.Action) {
+	case "reject":
+		return
+	case "direct":
+		_ = m.sendPacket(pkt, addr)
+		return
+	}
+
+	targetPort := rule.TargetPort
+	if targetPort <= 0 || targetPort > 65535 {
+		_ = m.sendPacket(pkt, addr)
+		return
+	}
+
+	procInfo, _ := m.tracker.GetProcessInfo(pid)
+	owner := FlowOwnerInfo{
+		Process:     procInfo.Name,
+		ProcessPath: procInfo.Path,
+		PID:         pid,
+		RuleID:      rule.ID,
+		RuleName:    rule.Name,
+	}
+
+	switch v.Protocol {
+	case ipProtoTCP:
+		targetRelayPort := relay4
+		if isV6 {
+			targetRelayPort = relay6
+		}
+		entry := TCPNatEntry{
+			RuleID:      rule.ID,
+			RuleName:    rule.Name,
+			PID:         pid,
+			ProcessName: procInfo.Name,
+			ProcessPath: procInfo.Path,
+			SrcIP:       v.SrcIP,
+			SrcPort:     v.SrcPort,
+			OrigDstIP:   v.DstIP,
+			OrigDstPort: v.DstPort,
+			TargetPort:  targetPort,
+		}
+		// 仅纯 SYN 包强制创建新连接映射；非 SYN 包仅在已有匹配 NAT 时重定向，避免中途劫持开启分流前的存量连接
+		if isPureSYN {
+			m.tcpRelay.PutNATForce(isV6, v.SrcIP, v.SrcPort, entry)
+		} else if !m.tcpRelay.TouchNAT(isV6, v.SrcIP, v.SrcPort, v.DstIP, v.DstPort, targetPort) {
+			_ = m.sendPacket(pkt, addr)
+			return
+		}
+		RewriteEndpoints(pkt, v, v.SrcIP, v.SrcIP, v.SrcPort, targetRelayPort)
+		addr.SetOutbound(false)
+		addr.SetIPv6(isV6)
+		addr.SetChecksumFlags(false, false, false)
+		if sendErr := m.sendPacket(pkt, addr); sendErr != nil {
+			log.Printf("[divert] tcp outbound redirect send failed (ipv6=%v pid=%d dst=%v:%d): %v", isV6, pid, v.DstIP, v.DstPort, sendErr)
+		}
+	case ipProtoUDP:
+		if cfg.DNSProxyEnabled && v.DstPort == 53 {
+			if qname, ok := extractDNSQueryName(v.Payload); ok {
+				if isLocalOrBypassDNSName(qname) {
+					_ = m.sendPacket(pkt, addr)
+					return
+				}
+				m.handleTransparentDNSAsync(rule.ID, isV6, v.SrcIP, v.SrcPort, v.DstIP, v.DstPort, targetPort, cfg.DNSUpstreams, addr.Data, v.Payload)
+				return
 			}
-			continue
 		}
-
-		if isV6 && relay6 == 0 && v.Protocol == ipProtoTCP {
-			_, _ = dll.Send(h, pkt, &addr)
-			continue
-		}
-
-		cfg, excludedPIDs, excludedPorts := m.snapshotConfig()
-
-		if shouldBypassAddress(v.DstIP, cfg.BypassPrivateNetwork) {
-			_, _ = dll.Send(h, pkt, &addr)
-			continue
-		}
-		if _, isProxyPort := excludedPorts[v.DstPort]; isProxyPort && (v.DstIP.IsLoopback() || v.DstIP.IsUnspecified() || v.DstIP.Equal(v.SrcIP)) {
-			_, _ = dll.Send(h, pkt, &addr)
-			continue
-		}
-
-		protoName := "tcp"
-		if v.Protocol == ipProtoUDP {
-			protoName = "udp"
-		}
-
-		isPureSYN := v.Protocol == ipProtoTCP && (v.TCPFlags&0x02) != 0 && (v.TCPFlags&0x10) == 0
-		pid, ok := m.resolvePacketPID(protoName, isV6, isPureSYN, v.SrcIP, v.DstIP, v.SrcPort, v.DstPort)
-		if !ok || pid == 0 {
-			m.recordUnresolvedPacket(protoName, v.DstIP, v.DstPort)
-			_, _ = dll.Send(h, pkt, &addr)
-			continue
-		}
-		if _, excluded := excludedPIDs[pid]; excluded {
-			_, _ = dll.Send(h, pkt, &addr)
-			continue
-		}
-
-		rule, matched := m.tracker.MatchProcessRules(pid, cfg.Rules, protoName, v.DstIP, v.DstPort)
-		if !matched {
-			_, _ = dll.Send(h, pkt, &addr)
-			continue
-		}
-
-		m.matchedPkts.Add(1)
-		m.traffic.RecordPID(rule.ID, pid)
-
-		switch strings.ToLower(rule.Action) {
-		case "reject":
-			continue
-		case "direct":
-			_, _ = dll.Send(h, pkt, &addr)
-			continue
-		}
-
-		targetPort := rule.TargetPort
-		if targetPort <= 0 || targetPort > 65535 {
-			_, _ = dll.Send(h, pkt, &addr)
-			continue
-		}
-
-		switch v.Protocol {
-		case ipProtoTCP:
-			targetRelayPort := relay4
-			if isV6 {
-				targetRelayPort = relay6
-			}
-			entry := TCPNatEntry{
-				RuleID:      rule.ID,
-				SrcIP:       v.SrcIP,
-				SrcPort:     v.SrcPort,
-				OrigDstIP:   v.DstIP,
-				OrigDstPort: v.DstPort,
-				TargetPort:  targetPort,
-			}
-			// 仅纯 SYN 包强制创建新连接映射；非 SYN 包仅在已有匹配 NAT 时重定向，避免中途劫持开启分流前的存量连接
-			if isPureSYN {
-				m.tcpRelay.PutNATForce(isV6, v.SrcIP, v.SrcPort, entry)
-			} else if !m.tcpRelay.TouchNAT(isV6, v.SrcIP, v.SrcPort, v.DstIP, v.DstPort, targetPort) {
-				_, _ = dll.Send(h, pkt, &addr)
-				continue
-			}
-			RewriteEndpoints(pkt, v, v.SrcIP, v.SrcIP, v.SrcPort, targetRelayPort)
-			addr.SetOutbound(false)
-			addr.SetIPv6(isV6)
-			addr.SetChecksumFlags(false, false, false)
-			if _, sendErr := dll.Send(h, pkt, &addr); sendErr != nil {
-				log.Printf("[divert] tcp outbound redirect send failed (ipv6=%v pid=%d dst=%v:%d): %v", isV6, pid, v.DstIP, v.DstPort, sendErr)
-			}
-		case ipProtoUDP:
-			if err := m.udpRelay.Forward(rule.ID, isV6, pid, v.SrcIP, v.SrcPort, v.DstIP, v.DstPort, targetPort, addr.Data, v.Payload); err != nil {
-				log.Printf("[divert] udp forward pid=%d ipv6=%v failed: %v", pid, isV6, err)
-			}
+		if err := m.udpRelay.ForwardWithOwner(rule.ID, owner, isV6, pid, v.SrcIP, v.SrcPort, v.DstIP, v.DstPort, targetPort, addr.Data, v.Payload); err != nil {
+			log.Printf("[divert] udp forward pid=%d ipv6=%v failed: %v", pid, isV6, err)
 		}
 	}
 }
 
-func (m *Manager) resolvePacketPID(protoName string, isV6, isPureSYN bool, srcIP, dstIP net.IP, srcPort, dstPort uint16) (uint32, bool) {
+func (m *Manager) handleTransparentDNSAsync(
+	ruleID string,
+	isV6 bool,
+	srcIP net.IP,
+	srcPort uint16,
+	dstIP net.IP,
+	dstPort uint16,
+	targetPort int,
+	upstreams []string,
+	addrData [64]byte,
+	payload []byte,
+) {
+	srcCopy := append(net.IP(nil), srcIP...)
+	dstCopy := append(net.IP(nil), dstIP...)
+	queryCopy := append([]byte(nil), payload...)
+	upCopy := append([]string(nil), upstreams...)
+	proxyAddr := fmt.Sprintf("127.0.0.1:%d", targetPort)
+
+	go func() {
+		resp, err := forwardDNSOverSOCKS5TCP(proxyAddr, upCopy, queryCopy, m.dnsCache)
+		if err != nil {
+			log.Printf("[divert] dns proxy failed (rule=%s proxy=%s): %v", ruleID, proxyAddr, err)
+			resp = buildDNSServFail(queryCopy)
+		}
+		if len(resp) == 0 {
+			return
+		}
+		if ruleID != "" {
+			m.traffic.Add(ruleID, uint64(len(queryCopy)), uint64(len(resp)))
+		}
+		inboundPkt := BuildInboundUDPPacket(isV6, dstCopy, srcCopy, dstPort, srcPort, resp)
+		m.sendInboundUDP(isV6, inboundPkt, addrData)
+	}()
+}
+
+func (m *Manager) resolvePacketPID(
+	proto uint8,
+	protoName string,
+	isV6, isPureSYN, socketEnabled, allowHold bool,
+	srcIP, dstIP net.IP,
+	srcPort, dstPort uint16,
+) (uint32, bool) {
+	// 1. 优先从 WinDivert SOCKET 层实时 EndpointTable 查询（O(1) 无系统调用）
+	if socketEnabled {
+		if pid, ok := m.endpoints.Lookup(proto, netIPToAddr(srcIP, isV6), srcPort); ok && pid != 0 {
+			if proto == ipProtoTCP {
+				m.tcpPIDCache.put(makeTCPFlowKey(isV6, srcPort, dstIP, dstPort), pid, time.Now())
+			}
+			return pid, true
+		}
+		// 首包允许先进入 HoldQueue 等待 SOCKET 事件，不在热路径立即全量查 iphlpapi
+		if allowHold && (isPureSYN || proto == ipProtoUDP) {
+			return 0, false
+		}
+	}
+
+	// 2. 兜底查询 iphlpapi（HoldQueue 超时或 SOCKET 层不可用时）
 	pid, ok := m.tracker.ResolvePIDByEndpoint(protoName, isV6, srcIP, dstIP, srcPort, dstPort)
 	if protoName != "tcp" {
 		return pid, ok
@@ -557,8 +768,8 @@ func (m *Manager) resolvePacketPID(protoName string, isV6, isPureSYN bool, srcIP
 		return pid, true
 	}
 
-	// 纯 SYN 建连瞬间可能出现协议栈表尚未登记的竞态，短延迟重试两次
-	if isPureSYN {
+	// 仅在 SOCKET 层未启用降级模式下，保留极短重试应对纯 SYN 竞态
+	if isPureSYN && !socketEnabled {
 		for _, delay := range []time.Duration{50 * time.Microsecond, 100 * time.Microsecond} {
 			time.Sleep(delay)
 			if pid, ok = m.tracker.ResolvePIDByEndpoint(protoName, isV6, srcIP, dstIP, srcPort, dstPort); ok && pid != 0 {
@@ -569,7 +780,6 @@ func (m *Manager) resolvePacketPID(protoName string, isV6, isPureSYN bool, srcIP
 		return 0, false
 	}
 
-	// 非 SYN 包在短连接收尾或竞态查表失败时回退复用同五元组缓存
 	return m.tcpPIDCache.get(key, now)
 }
 

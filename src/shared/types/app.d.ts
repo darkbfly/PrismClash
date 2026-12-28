@@ -284,6 +284,8 @@ interface ProcessDivertRule {
 interface ProcessDivertConfig {
   enabled: boolean
   bypassPrivateNetwork: boolean
+  dnsProxyEnabled?: boolean
+  dnsUpstreams?: string[]
   rules: ProcessDivertRule[]
 }
 
