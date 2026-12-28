@@ -409,9 +409,9 @@ const PortInstances: React.FC = () => {
         </Button>
       }
     >
-      <div className="p-3 space-y-3">
+      <div className="p-4 space-y-4">
         <Card className="border border-divider">
-          <Card.Content className="py-2.5 px-3 text-sm text-default-500 flex items-center justify-between gap-2">
+          <Card.Content className="py-3 px-3.5 text-sm text-default-500 flex flex-wrap items-center justify-between gap-3">
             <span>
               每个端口实例运行独立的 Mihomo 内核进程与工作目录（各自占用约 20–50 MB 内存），支持绑定不同订阅与覆写。建议配合「进程分流」使用。
             </span>
@@ -448,7 +448,7 @@ const PortInstances: React.FC = () => {
             </Card.Content>
           </Card>
         ) : (
-          <div className="grid grid-cols-1 gap-2.5">
+          <div className="grid grid-cols-1 gap-3">
             {instances.map((inst) => {
               const rt = statusMap.get(inst.id)
               const state: InstanceRuntimeState = rt?.status ?? 'stopped'
@@ -458,7 +458,7 @@ const PortInstances: React.FC = () => {
 
               return (
                 <Card key={inst.id} className="border border-divider">
-                  <Card.Content className="p-3 space-y-2">
+                  <Card.Content className="p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0 flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-md truncate">{inst.name}</span>
@@ -518,7 +518,7 @@ const PortInstances: React.FC = () => {
                       </Switch>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 flex-wrap text-sm text-default-500">
+                    <div className="flex items-center justify-between gap-x-4 gap-y-2 flex-wrap text-sm text-default-500">
                       <div className="flex items-center gap-3 flex-wrap">
                         <span>订阅：{profileName}</span>
                         {inst.defaultProxy && (
@@ -876,7 +876,7 @@ const PortInstances: React.FC = () => {
                   </div>
                   <div className="space-y-1">
                     <Label className="text-sm">额外独立覆写（按顺序执行）</Label>
-                    <Surface variant="secondary" className="rounded-lg p-2 space-y-1">
+                    <Surface variant="secondary" className="rounded-lg p-2.5 space-y-1.5">
                       {(editing.overrideIds ?? []).map((ovId) => {
                         const ov = overrides.find((o) => o.id === ovId)
                         return (

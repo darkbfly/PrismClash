@@ -551,7 +551,7 @@ const ProcessDivert: React.FC = () => {
         </Button>
       }
     >
-      <div className="p-3 space-y-3">
+      <div className="p-4 space-y-4">
         {tunEnabled && (
           <Card className="border border-warning bg-warning/10">
             <Card.Content className="py-2.5 px-3 text-sm text-warning">
@@ -632,8 +632,9 @@ const ProcessDivert: React.FC = () => {
               </Switch.Content>
             </Switch>
           </SettingItem>
-          <SettingItem compatKey="legacy" title="引擎状态">
-            <div className="flex flex-wrap items-center gap-3 text-sm text-default-500">
+          <div className="select-text min-h-8 w-full flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 pt-1">
+            <h4 className="text-md leading-8 whitespace-nowrap">引擎状态</h4>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-default-500">
               <span>驱动：{status?.driverLoaded ? '已加载' : '未加载'}</span>
               {status?.sidecarPid ? <span>PID：{status.sidecarPid}</span> : null}
               {status?.tcpRelayPort ? (
@@ -651,7 +652,7 @@ const ProcessDivert: React.FC = () => {
                 <span>引擎内存：{calcTraffic(status.memoryBytes)}</span>
               )}
             </div>
-          </SettingItem>
+          </div>
         </SettingCard>
 
         {status?.error &&
@@ -690,8 +691,8 @@ const ProcessDivert: React.FC = () => {
             )
           })()}
 
-        <div className="space-y-2">
-          <div className="flex items-center justify-between px-1">
+        <div className="space-y-3 pt-1">
+          <div className="flex items-center justify-between px-0.5 pb-0.5">
             <span className="text-base font-semibold">进程分流规则（按顺序优先匹配）</span>
             <span className="text-sm text-default-500">共 {divertConfig.rules.length} 条</span>
           </div>
