@@ -39,4 +39,16 @@ func TestEncodeDecodeSOCKS5UDP(t *testing.T) {
 	if err != nil || !ip6.Equal(target6) || port6 != 5353 || !bytes.Equal(body6, payload) {
 		t.Fatalf("ipv6 udp roundtrip failed: ip=%v port=%d body=%s err=%v", ip6, port6, body6, err)
 	}
+
+	// ATYP=0x03 (DOMAIN) 携带 IP 字面量应可正常解码
+	host := "1.1.1.1"
+	domainPkt := make([]byte, 0, 5+len(host)+2+len(payload))
+	domainPkt = append(domainPkt, 0x00, 0x00, 0x00, 0x03, byte(len(host)))
+	domainPkt = append(domainPkt, []byte(host)...)
+	domainPkt = append(domainPkt, 0x00, 0x35)
+	domainPkt = append(domainPkt, payload...)
+	dip, dport, dbody, err := DecodeSOCKS5UDPPacket(domainPkt)
+	if err != nil || !dip.Equal(net.ParseIP("1.1.1.1")) || dport != 53 || !bytes.Equal(dbody, payload) {
+		t.Fatalf("domain-literal udp decode failed: ip=%v port=%d body=%s err=%v", dip, dport, dbody, err)
+	}
 }

@@ -8,10 +8,20 @@ import (
 	"time"
 )
 
+const udpSessionSendQueueSize = 64
+
 type UDPSessionKey struct {
 	IsIPv6  bool
 	PID     uint32
 	SrcPort uint16
+}
+
+type udpOutboundItem struct {
+	ruleID   string
+	dstIP    net.IP
+	dstPort  uint16
+	addrData [64]byte
+	payload  []byte
 }
 
 type udpSession struct {
@@ -24,6 +34,34 @@ type udpSession struct {
 	tcpCtrl    net.Conn
 	udpConn    *net.UDPConn
 	lastActive time.Time
+	sendCh     chan udpOutboundItem
+	doneCh     chan struct{}
+	closeOnce  sync.Once
+}
+
+func (s *udpSession) close() {
+	s.closeOnce.Do(func() {
+		close(s.doneCh)
+		s.mu.Lock()
+		udpConn := s.udpConn
+		tcpCtrl := s.tcpCtrl
+		s.mu.Unlock()
+		if udpConn != nil {
+			_ = udpConn.Close()
+		}
+		if tcpCtrl != nil {
+			_ = tcpCtrl.Close()
+		}
+	})
+}
+
+func (s *udpSession) isClosed() bool {
+	select {
+	case <-s.doneCh:
+		return true
+	default:
+		return false
+	}
 }
 
 type UDPRelay struct {
@@ -32,12 +70,14 @@ type UDPRelay struct {
 	onReturn  func(isIPv6 bool, pkt []byte, addrData [64]byte)
 	onTraffic func(ruleID string, upload, download uint64)
 	stopCh    chan struct{}
+	dialFunc  func(proxyAddr string) (net.Conn, *net.UDPAddr, error)
 }
 
 func NewUDPRelay(onTraffic func(ruleID string, upload, download uint64)) *UDPRelay {
 	return &UDPRelay{
 		sessions:  make(map[UDPSessionKey]*udpSession),
 		onTraffic: onTraffic,
+		dialFunc:  StartSOCKS5UDPAssociate,
 	}
 }
 
@@ -57,12 +97,16 @@ func (r *UDPRelay) Stop() {
 		close(r.stopCh)
 		r.stopCh = nil
 	}
+	sessions := make([]*udpSession, 0, len(r.sessions))
 	for k, s := range r.sessions {
-		_ = s.udpConn.Close()
-		_ = s.tcpCtrl.Close()
+		sessions = append(sessions, s)
 		delete(r.sessions, k)
 	}
 	r.mu.Unlock()
+
+	for _, s := range sessions {
+		s.close()
+	}
 }
 
 func (r *UDPRelay) SessionCount() int {
@@ -86,6 +130,7 @@ func (r *UDPRelay) RuleSessionCounts() map[string]int {
 	return out
 }
 
+// Forward 将出站 UDP 数据报非阻塞投递到对应会话队列，避免阻塞 WinDivert 主收包循环。
 func (r *UDPRelay) Forward(
 	ruleID string,
 	isIPv6 bool,
@@ -99,25 +144,27 @@ func (r *UDPRelay) Forward(
 	payload []byte,
 ) error {
 	key := UDPSessionKey{IsIPv6: isIPv6, PID: pid, SrcPort: srcPort}
-	sess, err := r.getOrCreateSession(key, ruleID, srcIP, targetPort, addrData)
-	if err != nil {
-		return err
-	}
-	sess.mu.Lock()
-	if ruleID != "" {
-		sess.ruleID = ruleID
-	}
-	effectiveRuleID := sess.ruleID
-	sess.addrData = addrData
-	sess.lastActive = time.Now()
-	sess.mu.Unlock()
+	sess := r.getOrCreateSession(key, ruleID, srcIP, targetPort, addrData)
 
-	pkt := EncodeSOCKS5UDPPacket(dstIP, dstPort, payload)
-	_, err = sess.udpConn.Write(pkt)
-	if err == nil && r.onTraffic != nil && effectiveRuleID != "" {
-		r.onTraffic(effectiveRuleID, uint64(len(payload)), 0)
+	dstCopy := append(net.IP(nil), dstIP...)
+	payloadCopy := append([]byte(nil), payload...)
+	item := udpOutboundItem{
+		ruleID:   ruleID,
+		dstIP:    dstCopy,
+		dstPort:  dstPort,
+		addrData: addrData,
+		payload:  payloadCopy,
 	}
-	return err
+
+	select {
+	case sess.sendCh <- item:
+		return nil
+	case <-sess.doneCh:
+		return fmt.Errorf("udp session closed")
+	default:
+		// 队列已满时直接丢弃当前数据报，绝不阻塞 packetLoop
+		return nil
+	}
 }
 
 func (r *UDPRelay) getOrCreateSession(
@@ -126,23 +173,11 @@ func (r *UDPRelay) getOrCreateSession(
 	srcIP net.IP,
 	targetPort int,
 	addrData [64]byte,
-) (*udpSession, error) {
+) *udpSession {
 	r.mu.Lock()
-	if s, ok := r.sessions[key]; ok && s.targetPort == targetPort {
+	if s, ok := r.sessions[key]; ok && s.targetPort == targetPort && !s.isClosed() {
 		r.mu.Unlock()
-		return s, nil
-	}
-	r.mu.Unlock()
-
-	proxyAddr := fmt.Sprintf("127.0.0.1:%d", targetPort)
-	ctrl, relayAddr, err := StartSOCKS5UDPAssociate(proxyAddr)
-	if err != nil {
-		return nil, err
-	}
-	udpConn, err := net.DialUDP("udp", nil, relayAddr)
-	if err != nil {
-		_ = ctrl.Close()
-		return nil, err
+		return s
 	}
 
 	var storedSrc net.IP
@@ -158,37 +193,116 @@ func (r *UDPRelay) getOrCreateSession(
 		srcIP:      storedSrc,
 		targetPort: targetPort,
 		addrData:   addrData,
-		tcpCtrl:    ctrl,
-		udpConn:    udpConn,
 		lastActive: time.Now(),
+		sendCh:     make(chan udpOutboundItem, udpSessionSendQueueSize),
+		doneCh:     make(chan struct{}),
 	}
 
-	r.mu.Lock()
-	if old, exists := r.sessions[key]; exists {
-		_ = old.udpConn.Close()
-		_ = old.tcpCtrl.Close()
-	}
+	old := r.sessions[key]
 	r.sessions[key] = s
 	r.mu.Unlock()
 
-	go r.readLoop(s)
-	return s, nil
+	if old != nil {
+		old.close()
+	}
+
+	go r.sessionLoop(s)
+	return s
 }
 
-func (r *UDPRelay) readLoop(s *udpSession) {
-	defer func() {
-		r.mu.Lock()
-		if cur, ok := r.sessions[s.key]; ok && cur == s {
-			delete(r.sessions, s.key)
+func (r *UDPRelay) removeAndCloseSession(s *udpSession) {
+	r.mu.Lock()
+	if cur, ok := r.sessions[s.key]; ok && cur == s {
+		delete(r.sessions, s.key)
+	}
+	r.mu.Unlock()
+	s.close()
+}
+
+func (r *UDPRelay) sessionLoop(s *udpSession) {
+	defer r.removeAndCloseSession(s)
+
+	if s.isClosed() {
+		return
+	}
+
+	dial := r.dialFunc
+	if dial == nil {
+		dial = StartSOCKS5UDPAssociate
+	}
+	proxyAddr := fmt.Sprintf("127.0.0.1:%d", s.targetPort)
+	ctrl, relayAddr, err := dial(proxyAddr)
+	if err != nil {
+		log.Printf("[udp-relay] associate pid=%d ipv6=%v %s failed: %v", s.key.PID, s.key.IsIPv6, proxyAddr, err)
+		return
+	}
+
+	udpConn, err := net.DialUDP("udp", nil, relayAddr)
+	if err != nil {
+		_ = ctrl.Close()
+		log.Printf("[udp-relay] dial relay pid=%d ipv6=%v %v failed: %v", s.key.PID, s.key.IsIPv6, relayAddr, err)
+		return
+	}
+
+	s.mu.Lock()
+	s.tcpCtrl = ctrl
+	s.udpConn = udpConn
+	s.lastActive = time.Now()
+	s.mu.Unlock()
+
+	// 若在异步拨号期间会话已被关闭，需立即释放刚建立的句柄
+	if s.isClosed() {
+		_ = udpConn.Close()
+		_ = ctrl.Close()
+		return
+	}
+
+	go r.readLoop(s, udpConn)
+	go r.watchCtrlLoop(s, ctrl)
+
+	for {
+		select {
+		case <-s.doneCh:
+			return
+		case item := <-s.sendCh:
+			s.mu.Lock()
+			if item.ruleID != "" {
+				s.ruleID = item.ruleID
+			}
+			effectiveRuleID := s.ruleID
+			s.addrData = item.addrData
+			s.lastActive = time.Now()
+			s.mu.Unlock()
+
+			pkt := EncodeSOCKS5UDPPacket(item.dstIP, item.dstPort, item.payload)
+			if _, err := udpConn.Write(pkt); err != nil {
+				log.Printf("[udp-relay] write pid=%d ipv6=%v failed: %v", s.key.PID, s.key.IsIPv6, err)
+				return
+			}
+			if r.onTraffic != nil && effectiveRuleID != "" {
+				r.onTraffic(effectiveRuleID, uint64(len(item.payload)), 0)
+			}
 		}
-		r.mu.Unlock()
-		_ = s.udpConn.Close()
-		_ = s.tcpCtrl.Close()
-	}()
+	}
+}
+
+// watchCtrlLoop 监听 SOCKS5 UDP ASSOCIATE TCP 控制连接；上游断开或重启时立即关闭会话触发重建。
+func (r *UDPRelay) watchCtrlLoop(s *udpSession, ctrl net.Conn) {
+	defer r.removeAndCloseSession(s)
+	var buf [64]byte
+	for {
+		if _, err := ctrl.Read(buf[:]); err != nil {
+			return
+		}
+	}
+}
+
+func (r *UDPRelay) readLoop(s *udpSession, udpConn *net.UDPConn) {
+	defer r.removeAndCloseSession(s)
 
 	buf := make([]byte, 64*1024)
 	for {
-		n, err := s.udpConn.Read(buf)
+		n, err := udpConn.Read(buf)
 		if err != nil {
 			return
 		}
@@ -226,18 +340,21 @@ func (r *UDPRelay) gcLoop(stopCh <-chan struct{}) {
 			return
 		case <-ticker.C:
 			cutoff := time.Now().Add(-2 * time.Minute)
+			var expiredSessions []*udpSession
 			r.mu.Lock()
 			for k, s := range r.sessions {
 				s.mu.Lock()
 				expired := s.lastActive.Before(cutoff)
 				s.mu.Unlock()
 				if expired {
-					_ = s.udpConn.Close()
-					_ = s.tcpCtrl.Close()
+					expiredSessions = append(expiredSessions, s)
 					delete(r.sessions, k)
 				}
 			}
 			r.mu.Unlock()
+			for _, s := range expiredSessions {
+				s.close()
+			}
 		}
 	}
 }

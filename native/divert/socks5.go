@@ -202,6 +202,21 @@ func DecodeSOCKS5UDPPacket(pkt []byte) (net.IP, uint16, []byte, error) {
 		ip := net.IP(append([]byte(nil), pkt[4:20]...))
 		port := binary.BigEndian.Uint16(pkt[20:22])
 		return ip, port, pkt[22:], nil
+	case 0x03:
+		if len(pkt) < 7 {
+			return nil, 0, nil, fmt.Errorf("socks5 domain udp packet too short: %d", len(pkt))
+		}
+		dlen := int(pkt[4])
+		if len(pkt) < 5+dlen+2 {
+			return nil, 0, nil, fmt.Errorf("socks5 domain udp packet truncated: %d < %d", len(pkt), 5+dlen+2)
+		}
+		host := string(pkt[5 : 5+dlen])
+		port := binary.BigEndian.Uint16(pkt[5+dlen : 7+dlen])
+		ip := net.ParseIP(host)
+		if ip == nil {
+			return nil, 0, nil, fmt.Errorf("socks5 udp domain reply not an IP literal: %q", host)
+		}
+		return ip, port, pkt[7+dlen:], nil
 	default:
 		return nil, 0, nil, fmt.Errorf("unsupported socks5 udp ATYP: %d", pkt[3])
 	}

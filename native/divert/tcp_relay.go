@@ -19,7 +19,20 @@ var tcpRelayBufPool = sync.Pool{
 
 type TCPNatKey struct {
 	IsIPv6  bool
+	SrcIP   [16]byte
 	SrcPort uint16
+}
+
+func makeTCPNatKey(isIPv6 bool, srcIP net.IP, srcPort uint16) TCPNatKey {
+	var ip [16]byte
+	if ip16 := srcIP.To16(); ip16 != nil {
+		copy(ip[:], ip16)
+	}
+	return TCPNatKey{
+		IsIPv6:  isIPv6,
+		SrcIP:   ip,
+		SrcPort: srcPort,
+	}
 }
 
 type TCPNatEntry struct {
@@ -31,6 +44,8 @@ type TCPNatEntry struct {
 	OrigDstPort uint16
 	TargetPort  int
 	CreatedAt   time.Time
+	LastActive  time.Time
+	Accepted    bool
 }
 
 // TCPRelay 同时维护 IPv4 与 IPv6 本地透明中继监听。
@@ -127,16 +142,28 @@ func (r *TCPRelay) natGCLoop(stopCh <-chan struct{}) {
 		case <-stopCh:
 			return
 		case <-ticker.C:
-			cutoff := time.Now().Add(-2 * time.Minute)
-			r.mu.Lock()
-			for k, entry := range r.natTab {
-				if !entry.CreatedAt.IsZero() && entry.CreatedAt.Before(cutoff) {
-					delete(r.natTab, k)
-				}
-			}
-			r.mu.Unlock()
+			r.sweepStaleNAT(time.Now().Add(-2 * time.Minute))
 		}
 	}
+}
+
+// sweepStaleNAT 仅清理未被 handleConn 接管且超时不活跃的孤儿 NAT 项；
+// 已被接管的活跃连接由 handleConn 退出时的 defer deleteNATIfMatch 精准清理，避免长连接被误删。
+func (r *TCPRelay) sweepStaleNAT(cutoff time.Time) {
+	r.mu.Lock()
+	for k, entry := range r.natTab {
+		if entry.Accepted {
+			continue
+		}
+		last := entry.LastActive
+		if last.IsZero() {
+			last = entry.CreatedAt
+		}
+		if !last.IsZero() && last.Before(cutoff) {
+			delete(r.natTab, k)
+		}
+	}
+	r.mu.Unlock()
 }
 
 func (r *TCPRelay) Ports() (uint16, uint16) {
@@ -171,8 +198,9 @@ func (r *TCPRelay) trackConn(ruleID string, delta int) {
 	r.mu.Unlock()
 }
 
-func (r *TCPRelay) PutNAT(isIPv6 bool, srcPort uint16, entry TCPNatEntry) {
-	key := TCPNatKey{IsIPv6: isIPv6, SrcPort: srcPort}
+func (r *TCPRelay) PutNAT(isIPv6 bool, srcIP net.IP, srcPort uint16, entry TCPNatEntry) {
+	key := makeTCPNatKey(isIPv6, srcIP, srcPort)
+	now := time.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if cur, ok := r.natTab[key]; ok &&
@@ -180,20 +208,47 @@ func (r *TCPRelay) PutNAT(isIPv6 bool, srcPort uint16, entry TCPNatEntry) {
 		cur.TargetPort == entry.TargetPort &&
 		cur.OrigDstIP.Equal(entry.OrigDstIP) &&
 		cur.SrcIP.Equal(entry.SrcIP) {
-		// 同一连接的后续包保留原 ConnID 与规则归属，不重复分配
+		// 同一连接的后续包保留原 ConnID、Accepted 状态与规则归属，并刷新活跃时间
+		cur.LastActive = now
+		r.natTab[key] = cur
 		return
 	}
 	entry.ConnID = r.nextConnID.Add(1)
-	entry.CreatedAt = time.Now()
+	entry.CreatedAt = now
+	entry.LastActive = now
+	entry.Accepted = false
 	entry.SrcIP = append(net.IP(nil), entry.SrcIP...)
 	entry.OrigDstIP = append(net.IP(nil), entry.OrigDstIP...)
 	r.natTab[key] = entry
 }
 
-func (r *TCPRelay) PutNATForce(isIPv6 bool, srcPort uint16, entry TCPNatEntry) {
-	key := TCPNatKey{IsIPv6: isIPv6, SrcPort: srcPort}
+// TouchNAT 检查并刷新已有 NAT 项的活跃时间；若不存在或目标不匹配则返回 false。
+// 用于确保仅对已由 SYN 建立的被管连接执行重定向，不中途劫持开启分流前的存量连接。
+func (r *TCPRelay) TouchNAT(isIPv6 bool, srcIP net.IP, srcPort uint16, origDstIP net.IP, origDstPort uint16, targetPort int) bool {
+	key := makeTCPNatKey(isIPv6, srcIP, srcPort)
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cur, ok := r.natTab[key]
+	if !ok ||
+		cur.OrigDstPort != origDstPort ||
+		cur.TargetPort != targetPort ||
+		!cur.OrigDstIP.Equal(origDstIP) ||
+		!cur.SrcIP.Equal(srcIP) {
+		return false
+	}
+	cur.LastActive = now
+	r.natTab[key] = cur
+	return true
+}
+
+func (r *TCPRelay) PutNATForce(isIPv6 bool, srcIP net.IP, srcPort uint16, entry TCPNatEntry) {
+	key := makeTCPNatKey(isIPv6, srcIP, srcPort)
+	now := time.Now()
 	entry.ConnID = r.nextConnID.Add(1)
-	entry.CreatedAt = time.Now()
+	entry.CreatedAt = now
+	entry.LastActive = now
+	entry.Accepted = false
 	entry.SrcIP = append(net.IP(nil), entry.SrcIP...)
 	entry.OrigDstIP = append(net.IP(nil), entry.OrigDstIP...)
 	r.mu.Lock()
@@ -201,15 +256,27 @@ func (r *TCPRelay) PutNATForce(isIPv6 bool, srcPort uint16, entry TCPNatEntry) {
 	r.natTab[key] = entry
 }
 
-func (r *TCPRelay) GetNAT(isIPv6 bool, srcPort uint16) (TCPNatEntry, bool) {
+func (r *TCPRelay) GetNAT(isIPv6 bool, srcIP net.IP, srcPort uint16) (TCPNatEntry, bool) {
+	key := makeTCPNatKey(isIPv6, srcIP, srcPort)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	entry, ok := r.natTab[TCPNatKey{IsIPv6: isIPv6, SrcPort: srcPort}]
+	entry, ok := r.natTab[key]
 	return entry, ok
 }
 
-func (r *TCPRelay) deleteNATIfMatch(isIPv6 bool, srcPort uint16, connID uint64) {
-	key := TCPNatKey{IsIPv6: isIPv6, SrcPort: srcPort}
+func (r *TCPRelay) markNATAccepted(isIPv6 bool, srcIP net.IP, srcPort uint16, connID uint64) {
+	key := makeTCPNatKey(isIPv6, srcIP, srcPort)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if cur, ok := r.natTab[key]; ok && cur.ConnID == connID {
+		cur.Accepted = true
+		cur.LastActive = time.Now()
+		r.natTab[key] = cur
+	}
+}
+
+func (r *TCPRelay) deleteNATIfMatch(isIPv6 bool, srcIP net.IP, srcPort uint16, connID uint64) {
+	key := makeTCPNatKey(isIPv6, srcIP, srcPort)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if cur, ok := r.natTab[key]; ok && cur.ConnID == connID {
@@ -234,13 +301,15 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, isIPv6 bool) {
 	if !ok {
 		return
 	}
+	srcIP := remoteAddr.IP
 	srcPort := uint16(remoteAddr.Port)
-	entry, exists := r.GetNAT(isIPv6, srcPort)
+	entry, exists := r.GetNAT(isIPv6, srcIP, srcPort)
 	if !exists {
-		log.Printf("[tcp-relay] nat entry missing for ipv6=%v srcPort=%d", isIPv6, srcPort)
+		log.Printf("[tcp-relay] nat entry missing for ipv6=%v src=%v:%d", isIPv6, srcIP, srcPort)
 		return
 	}
-	defer r.deleteNATIfMatch(isIPv6, srcPort, entry.ConnID)
+	r.markNATAccepted(isIPv6, srcIP, srcPort, entry.ConnID)
+	defer r.deleteNATIfMatch(isIPv6, srcIP, srcPort, entry.ConnID)
 
 	proxyAddr := fmt.Sprintf("127.0.0.1:%d", entry.TargetPort)
 	targetHost, initialBuf := PeekHostFromConn(clientConn, defaultPeekTimout)

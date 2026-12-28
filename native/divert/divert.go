@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -107,6 +108,7 @@ type Manager struct {
 	tcpPIDCache    *tcpPIDCache
 	dll            *WinDivertDLL
 	handle         windows.Handle
+	desiredFilter  string
 	selfPID        uint32
 	running        bool
 	lastError      string
@@ -159,8 +161,131 @@ func (m *Manager) ApplyConfig(cfg DivertConfig) error {
 	}
 	if !cfg.Enabled && wasRunning {
 		m.Stop()
+		return nil
+	}
+	if cfg.Enabled && wasRunning {
+		return m.reloadFilterIfNeeded()
 	}
 	return nil
+}
+
+func buildDivertFilters(port4, port6 uint16, bypassPrivate bool, excludedPorts map[uint16]struct{}) (optimizedFilter, baseFilter string) {
+	baseFilter = fmt.Sprintf("(outbound and !loopback and (tcp or udp)) or (tcp and tcp.SrcPort == %d)", port4)
+	if port6 != 0 {
+		baseFilter = fmt.Sprintf("%s or (tcp and tcp.SrcPort == %d)", baseFilter, port6)
+	}
+
+	outboundFilter := "outbound and !loopback and (tcp or udp)"
+	if len(excludedPorts) > 0 {
+		ports := make([]int, 0, len(excludedPorts))
+		for pt := range excludedPorts {
+			if pt != 0 {
+				ports = append(ports, int(pt))
+			}
+		}
+		sort.Ints(ports)
+		for i, pt := range ports {
+			if i >= 16 {
+				break
+			}
+			// WinDivert 2.2 filter parser does not allow negating parenthesized groups like !(a and b).
+			outboundFilter = fmt.Sprintf("%s and (!tcp or tcp.DstPort != %d) and (!udp or udp.DstPort != %d)", outboundFilter, pt, pt)
+		}
+	}
+	if bypassPrivate {
+		outboundFilter = fmt.Sprintf(
+			"(%s) and (ipv6 or ((ip.DstAddr < 10.0.0.0 or ip.DstAddr > 10.255.255.255) and (ip.DstAddr < 172.16.0.0 or ip.DstAddr > 172.31.255.255) and (ip.DstAddr < 192.168.0.0 or ip.DstAddr > 192.168.255.255)))",
+			outboundFilter,
+		)
+	}
+
+	optimizedFilter = fmt.Sprintf("(%s) or (tcp and tcp.SrcPort == %d)", outboundFilter, port4)
+	if port6 != 0 {
+		optimizedFilter = fmt.Sprintf("%s or (tcp and tcp.SrcPort == %d)", optimizedFilter, port6)
+	}
+	return optimizedFilter, baseFilter
+}
+
+func (m *Manager) openDivertHandle(dll *WinDivertDLL, optimizedFilter, baseFilter string) (windows.Handle, string, error) {
+	usedFilter := optimizedFilter
+	h, err := dll.Open(optimizedFilter, winDivertLayerNetwork, 0, 0)
+	if err != nil {
+		log.Printf("[divert] open optimized filter failed (%v), retrying base filter", err)
+		usedFilter = baseFilter
+		h, err = dll.Open(baseFilter, winDivertLayerNetwork, 0, 0)
+		if err != nil {
+			return 0, "", err
+		}
+	}
+
+	if err := dll.SetParam(h, winDivertParamQueueLength, defaultDivertQueueLength); err != nil {
+		log.Printf("[divert] set queue length param failed: %v", err)
+	}
+	if err := dll.SetParam(h, winDivertParamQueueTime, defaultDivertQueueTimeMs); err != nil {
+		log.Printf("[divert] set queue time param failed: %v", err)
+	}
+	if err := dll.SetParam(h, winDivertParamQueueSize, defaultDivertQueueSizeByte); err != nil {
+		log.Printf("[divert] set queue size param failed: %v", err)
+	}
+	return h, usedFilter, nil
+}
+
+// reloadFilterIfNeeded 在 BypassPrivateNetwork 或 ExcludedPorts 变化时无感重建 WinDivert 句柄，不中断已有连接。
+func (m *Manager) reloadFilterIfNeeded() error {
+	port4, port6 := m.tcpRelay.Ports()
+	m.mu.Lock()
+	if !m.running || m.dll == nil {
+		m.mu.Unlock()
+		return nil
+	}
+	optimizedFilter, baseFilter := buildDivertFilters(port4, port6, m.cfg.BypassPrivateNetwork, m.excludedPrt)
+	if optimizedFilter == m.desiredFilter {
+		m.mu.Unlock()
+		return nil
+	}
+	dll := m.dll
+	oldHandle := m.handle
+	newHandle, _, err := m.openDivertHandle(dll, optimizedFilter, baseFilter)
+	if err != nil {
+		m.mu.Unlock()
+		log.Printf("[divert] reload filter failed (keeping current filter): %v", err)
+		return nil
+	}
+	m.handle = newHandle
+	m.desiredFilter = optimizedFilter
+	m.mu.Unlock()
+
+	if oldHandle != 0 {
+		_ = dll.Close(oldHandle)
+	}
+	go m.packetLoop(dll, newHandle, port4, port6)
+	log.Printf("[divert] filter reloaded (relay4=%d relay6=%d)", port4, port6)
+	return nil
+}
+
+func (m *Manager) isHandleActive(h windows.Handle) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.running && m.handle == h
+}
+
+func (m *Manager) sendInboundUDP(isIPv6 bool, inboundPkt []byte, addrData [64]byte) {
+	m.mu.RLock()
+	dll := m.dll
+	h := m.handle
+	running := m.running
+	m.mu.RUnlock()
+	if !running || dll == nil || h == 0 {
+		return
+	}
+	var sendAddr Address
+	sendAddr.Data = addrData
+	sendAddr.SetOutbound(false)
+	sendAddr.SetIPv6(isIPv6)
+	sendAddr.SetChecksumFlags(false, false, false)
+	if _, sendErr := dll.Send(h, inboundPkt, &sendAddr); sendErr != nil {
+		log.Printf("[divert] udp inbound send failed (ipv6=%v): %v", isIPv6, sendErr)
+	}
 }
 
 func (m *Manager) Start() error {
@@ -182,74 +307,21 @@ func (m *Manager) Start() error {
 		return fmt.Errorf("start tcp relay: %w", err)
 	}
 
-	baseFilter := fmt.Sprintf("(outbound and !loopback and (tcp or udp)) or (tcp and tcp.SrcPort == %d)", port4)
-	if port6 != 0 {
-		baseFilter = fmt.Sprintf("%s or (tcp and tcp.SrcPort == %d)", baseFilter, port6)
-	}
-
-	outboundFilter := "outbound and !loopback and (tcp or udp)"
-	if len(m.excludedPrt) > 0 {
-		count := 0
-		for pt := range m.excludedPrt {
-			if pt == 0 {
-				continue
-			}
-			// WinDivert 2.2 filter parser does not allow negating parenthesized groups like !(a and b).
-			outboundFilter = fmt.Sprintf("%s and (!tcp or tcp.DstPort != %d) and (!udp or udp.DstPort != %d)", outboundFilter, pt, pt)
-			count++
-			if count >= 16 {
-				break
-			}
-		}
-	}
-	if m.cfg.BypassPrivateNetwork {
-		outboundFilter = fmt.Sprintf(
-			"(%s) and (ipv6 or ((ip.DstAddr < 10.0.0.0 or ip.DstAddr > 10.255.255.255) and (ip.DstAddr < 172.16.0.0 or ip.DstAddr > 172.31.255.255) and (ip.DstAddr < 192.168.0.0 or ip.DstAddr > 192.168.255.255)))",
-			outboundFilter,
-		)
-	}
-
-	filter := fmt.Sprintf("(%s) or (tcp and tcp.SrcPort == %d)", outboundFilter, port4)
-	if port6 != 0 {
-		filter = fmt.Sprintf("%s or (tcp and tcp.SrcPort == %d)", filter, port6)
-	}
-
-	h, err := dll.Open(filter, winDivertLayerNetwork, 0, 0)
+	optimizedFilter, baseFilter := buildDivertFilters(port4, port6, m.cfg.BypassPrivateNetwork, m.excludedPrt)
+	h, _, err := m.openDivertHandle(dll, optimizedFilter, baseFilter)
 	if err != nil {
-		log.Printf("[divert] open optimized filter failed (%v), retrying base filter", err)
-		h, err = dll.Open(baseFilter, winDivertLayerNetwork, 0, 0)
-		if err != nil {
-			m.tcpRelay.Stop()
-			m.lastError = err.Error()
-			return err
-		}
-	}
-
-	if err := dll.SetParam(h, winDivertParamQueueLength, defaultDivertQueueLength); err != nil {
-		log.Printf("[divert] set queue length param failed: %v", err)
-	}
-	if err := dll.SetParam(h, winDivertParamQueueTime, defaultDivertQueueTimeMs); err != nil {
-		log.Printf("[divert] set queue time param failed: %v", err)
-	}
-	if err := dll.SetParam(h, winDivertParamQueueSize, defaultDivertQueueSizeByte); err != nil {
-		log.Printf("[divert] set queue size param failed: %v", err)
+		m.tcpRelay.Stop()
+		m.lastError = err.Error()
+		return err
 	}
 
 	m.dll = dll
 	m.handle = h
+	m.desiredFilter = optimizedFilter
 	m.running = true
 	m.lastError = ""
 
-	m.udpRelay.Start(func(isIPv6 bool, inboundPkt []byte, addrData [64]byte) {
-		var sendAddr Address
-		sendAddr.Data = addrData
-		sendAddr.SetOutbound(false)
-		sendAddr.SetIPv6(isIPv6)
-		sendAddr.SetChecksumFlags(false, false, false)
-		if _, sendErr := dll.Send(h, inboundPkt, &sendAddr); sendErr != nil {
-			log.Printf("[divert] udp inbound send failed (ipv6=%v): %v", isIPv6, sendErr)
-		}
-	})
+	m.udpRelay.Start(m.sendInboundUDP)
 
 	go m.packetLoop(dll, h, port4, port6)
 	log.Printf("[divert] started (relay4=%d relay6=%d)", port4, port6)
@@ -266,6 +338,7 @@ func (m *Manager) Stop() {
 	h := m.handle
 	m.running = false
 	m.handle = 0
+	m.desiredFilter = ""
 	m.mu.Unlock()
 
 	if dll != nil && h != 0 {
@@ -348,7 +421,7 @@ func (m *Manager) packetLoop(dll *WinDivertDLL, h windows.Handle, relay4, relay6
 	for {
 		n, err := dll.Recv(h, buf, &addr)
 		if err != nil {
-			if m.isRunning() {
+			if m.isHandleActive(h) {
 				m.mu.Lock()
 				m.lastError = err.Error()
 				m.mu.Unlock()
@@ -367,7 +440,7 @@ func (m *Manager) packetLoop(dll *WinDivertDLL, h windows.Handle, relay4, relay6
 
 		// 处理本地 TCP Relay 返回包：将 SrcIP:SrcPort 还原为原始目标端点
 		if v.Protocol == ipProtoTCP && ((v.SrcPort == relay4 && !isV6) || (relay6 != 0 && v.SrcPort == relay6 && isV6)) {
-			if entry, ok := m.tcpRelay.GetNAT(isV6, v.DstPort); ok {
+			if entry, ok := m.tcpRelay.GetNAT(isV6, v.DstIP, v.DstPort); ok {
 				RewriteEndpoints(pkt, v, entry.OrigDstIP, entry.SrcIP, entry.OrigDstPort, entry.SrcPort)
 			}
 			addr.SetOutbound(false)
@@ -449,11 +522,12 @@ func (m *Manager) packetLoop(dll *WinDivertDLL, h windows.Handle, relay4, relay6
 				OrigDstPort: v.DstPort,
 				TargetPort:  targetPort,
 			}
-			// 仅纯 SYN 包强制创建新连接映射，其余包保留已有 ConnID（不存在时自动补写）
+			// 仅纯 SYN 包强制创建新连接映射；非 SYN 包仅在已有匹配 NAT 时重定向，避免中途劫持开启分流前的存量连接
 			if isPureSYN {
-				m.tcpRelay.PutNATForce(isV6, v.SrcPort, entry)
-			} else {
-				m.tcpRelay.PutNAT(isV6, v.SrcPort, entry)
+				m.tcpRelay.PutNATForce(isV6, v.SrcIP, v.SrcPort, entry)
+			} else if !m.tcpRelay.TouchNAT(isV6, v.SrcIP, v.SrcPort, v.DstIP, v.DstPort, targetPort) {
+				_, _ = dll.Send(h, pkt, &addr)
+				continue
 			}
 			RewriteEndpoints(pkt, v, v.SrcIP, v.SrcIP, v.SrcPort, targetRelayPort)
 			addr.SetOutbound(false)
