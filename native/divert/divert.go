@@ -424,12 +424,29 @@ func (m *Manager) Stop() {
 }
 
 func (m *Manager) Status() StatusReport {
+	return m.status(false)
+}
+
+func (m *Manager) LiteStatus() StatusReport {
+	return m.status(true)
+}
+
+func (m *Manager) status(lite bool) StatusReport {
 	m.mu.RLock()
 	running := m.running
 	driverLoaded := m.dll != nil && running
 	errStr := m.lastError
 	rules := m.cfg.Rules
 	m.mu.RUnlock()
+
+	if lite {
+		return StatusReport{
+			Running:      running,
+			DriverLoaded: driverLoaded,
+			SidecarPID:   int(m.selfPID),
+			Error:        errStr,
+		}
+	}
 
 	p4, p6 := m.tcpRelay.Ports()
 	ruleStats := m.traffic.Snapshot()

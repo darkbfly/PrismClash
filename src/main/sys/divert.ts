@@ -49,6 +49,8 @@ let inflightFlowOwners: Promise<Record<string, FlowOwnerInfo>> | null = null
 
 const DIVERT_NOTIFY_ID = 'windivert-guard'
 const DIVERT_HEALTH_INTERVAL_MS = 5000
+const DIVERT_HEALTH_TIMEOUT_MS = 5000
+const DIVERT_HEALTH_FAIL_THRESHOLD = 2
 const DIVERT_HEALTHY_RESET_MS = 30000
 const DIVERT_RESTART_BACKOFF_MS = [1000, 3000, 10000, 30000]
 const DIVERT_NOTIFY_COOLDOWN_MS = 15000
@@ -56,6 +58,7 @@ const DIVERT_NOTIFY_COOLDOWN_MS = 15000
 let healthTimer: NodeJS.Timeout | null = null
 let recoveryTimer: NodeJS.Timeout | null = null
 let recoveryAttempts = 0
+let consecutiveHealthFailures = 0
 let lastHealthySince = 0
 let lastFailureNotifyAt = 0
 let lastFailureNotifyKey = ''
@@ -125,6 +128,7 @@ function startHealthWatch(): void {
 function resetRecoveryState(): void {
   clearRecoveryTimer()
   recoveryAttempts = 0
+  consecutiveHealthFailures = 0
   lastFailureNotifyKey = ''
 }
 
@@ -156,11 +160,12 @@ async function checkDivertHealth(): Promise<void> {
       running: boolean
       driverLoaded: boolean
       error?: string
-    }>('/status', { timeout: 2500 })
+    }>('/status', { params: { lite: '1' }, timeout: DIVERT_HEALTH_TIMEOUT_MS })
 
     if (runtime !== cur) return
 
     if (data.running && data.driverLoaded && !data.error) {
+      consecutiveHealthFailures = 0
       if (lastHealthySince === 0) {
         lastHealthySince = Date.now()
       } else if (
@@ -174,6 +179,11 @@ async function checkDivertHealth(): Promise<void> {
     }
 
     lastHealthySince = 0
+    consecutiveHealthFailures++
+    if (consecutiveHealthFailures < DIVERT_HEALTH_FAIL_THRESHOLD) {
+      return
+    }
+    consecutiveHealthFailures = 0
     const reason = !data.driverLoaded
       ? 'WinDivert 驱动未加载或已断开'
       : data.error
@@ -183,7 +193,15 @@ async function checkDivertHealth(): Promise<void> {
   } catch (error) {
     if (runtime !== cur) return
     lastHealthySince = 0
+    consecutiveHealthFailures++
     const msg = error instanceof Error ? error.message : String(error)
+    if (consecutiveHealthFailures < DIVERT_HEALTH_FAIL_THRESHOLD) {
+      void appendAppLog(
+        `[Divert]: health check transient failure (${consecutiveHealthFailures}/${DIVERT_HEALTH_FAIL_THRESHOLD}): ${msg}\n`
+      ).catch(() => {})
+      return
+    }
+    consecutiveHealthFailures = 0
     scheduleDivertRecovery(cur, `WinDivert Sidecar 失去响应（${msg}）`)
   }
 }

@@ -54,6 +54,10 @@ func main() {
 
 	mux.HandleFunc("GET /status", authWrap(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("lite") == "1" {
+			_ = json.NewEncoder(w).Encode(mgr.LiteStatus())
+			return
+		}
 		_ = json.NewEncoder(w).Encode(mgr.Status())
 	}))
 
